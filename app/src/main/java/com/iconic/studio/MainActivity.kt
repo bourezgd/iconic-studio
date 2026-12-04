@@ -90,6 +90,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleShare(intent)
+        // notifications (Android 13+) for background progress / "done"
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        // "back" sends the app to background instead of closing it, so running work is not lost
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { moveTaskToBack(true) }
+        })
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Violet, secondary = Cyan, background = Bg, surface = CardBg)) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -153,11 +161,22 @@ fun MainScreen(vm: MainViewModel) {
                     label = { Text("معلومة تساعد Gemini (اختياري): اسم الضيف، المناسبة…") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF231E3D))
+                        .clickable { vm.toggleNoFrame(!vm.noFrame) }.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.material3.Checkbox(checked = vm.noFrame, onCheckedChange = { vm.toggleNoFrame(it) })
+                    Column {
+                        Text("بدون كادر", color = Color.White, fontSize = 14.sp)
+                        Text("يُصدَّر الفيديو مقصوصاً فقط دون الكادر والشعار", color = Color(0xFF8F88B5), fontSize = 11.sp)
+                    }
+                }
                 val running = vm.aiStep.status == StepStatus.RUNNING || vm.videoStep.status == StepStatus.RUNNING
                 Button(
                     onClick = { vm.startAll() }, enabled = !running, modifier = Modifier.fillMaxWidth().height(52.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Purple)
-                ) { Text("ابدأ: الكادر + التحليل", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                ) { Text(if (vm.noFrame) "ابدأ: القص + التحليل" else "ابدأ: الكادر + التحليل", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
             }
         }
 
@@ -209,7 +228,7 @@ private fun FinalShareCard(vm: MainViewModel) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("5. إرسال الحزمة النهائية", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            Text("✓ الفيديو بالكادر", color = Cyan, fontSize = 13.sp)
+            Text(if (vm.noFrame) "✓ الفيديو (بدون كادر)" else "✓ الفيديو بالكادر", color = Cyan, fontSize = 13.sp)
             Text(
                 if (vm.savedThumb != null) "✓ الصورة المصغرة" else "✓ الصورة المصغرة (ستُحفظ تلقائياً)",
                 color = Cyan, fontSize = 13.sp

@@ -33,7 +33,8 @@ import kotlin.coroutines.resumeWithException
 class VideoFramer(private val ctx: Context) {
 
     /** [endMs] < 0 = until the end of the video. */
-    suspend fun export(input: Uri, startMs: Long, endMs: Long, overlay: Bitmap, out: File, onProgress: (Int) -> Unit) =
+    /** [overlay] null = no frame: the clip is only trimmed, keeping its original format. */
+    suspend fun export(input: Uri, startMs: Long, endMs: Long, overlay: Bitmap?, out: File, onProgress: (Int) -> Unit) =
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { cont ->
                 val handler = Handler(Looper.getMainLooper())
@@ -55,16 +56,15 @@ class VideoFramer(private val ctx: Context) {
                     })
                     .build()
 
-                val overlayEffect = OverlayEffect(
-                    ImmutableList.of<TextureOverlay>(BitmapOverlay.createStaticBitmapOverlay(overlay))
-                )
-                val effects = Effects(
+                val effects = if (overlay == null) Effects.EMPTY else Effects(
                     /* audioProcessors = */ listOf(),
                     /* videoEffects = */ listOf(
                         Presentation.createForWidthAndHeight(
                             ThumbnailComposer.W, ThumbnailComposer.H, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                         ),
-                        overlayEffect
+                        OverlayEffect(
+                            ImmutableList.of<TextureOverlay>(BitmapOverlay.createStaticBitmapOverlay(overlay))
+                        )
                     )
                 )
                 val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs)

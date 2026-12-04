@@ -48,6 +48,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var thumbLang by mutableIntStateOf(prefs.thumbLang)
     var captionLang by mutableIntStateOf(prefs.captionLang)
     var hint by mutableStateOf("")
+    /** "بدون كادر": export the (trimmed) video without the frame. */
+    var noFrame by mutableStateOf(false); private set
+
+    fun toggleNoFrame(v: Boolean) {
+        if (v == noFrame) return
+        noFrame = v
+        if (videoStep.status == StepStatus.DONE || videoStep.status == StepStatus.ERROR) {
+            videoStep = StepUi(StepStatus.IDLE, if (v) "اخترت بدون كادر — أعد التصدير" else "اخترت الكادر — أعد التصدير")
+            savedVideo = null
+        }
+    }
 
     // video
     var videoUri by mutableStateOf<Uri?>(null); private set
@@ -294,6 +305,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startVideo()
     }
 
+    // ───────────────────────── background notification ─────────────────────────
+
+    private var monitorJob: Job? = null
+
+    /** Keeps a foreground service + status-bar progress while any job runs; posts a "done" notification. */
+    private fun ensureMonitor() {
+        if (monitorJob?.isActive == true) return
+        WorkService.start(ctx, "بدء المعالجة…")
+        monitorJob = viewModelScope.launch {
+            delay(300)
+            while (aiJob?.isActive == true || videoJob?.isActive == true) {
+                val v = videoStep
+                val (text, pct) = when {
+                    v.status == StepStatus.RUNNING && v.progress >= 0f ->
+                        (v.message + if (aiStep.status == StepStatus.RUNNING) " • تحليل Gemini…" else "") to (v.progress * 100).toInt()
+                    aiStep.status == StepStatus.RUNNING -> aiStep.message to -1
+                    audioStep.status == StepStatus.RUNNING -> audioStep.message to -1
+                    else -> "جارٍ العمل…" to -1
+                }
+                WorkService.update(ctx, text, pct)
+                delay(1000)
+            }
+            val parts = mutableListOf<String>()
+            val errors = mutableListOf<String>()
+            if (videoStep.status == StepStatus.DONE) parts += "الفيديو جاهز" else if (videoStep.status == StepStatus.ERROR) errors += "الفيديو: ${videoStep.message}"
+            if (aiStep.status == StepStatus.DONE) parts += "العناوين والكابشن جاهزة" else if (aiStep.status == StepStatus.ERROR) errors += "Gemini: ${aiStep.message}"
+            if (errors.isEmpty()) WorkService.finish(ctx, "✓ انتهى العمل", parts.joinToString(" • ") + " — افتح التطبيق للنشر")
+            else WorkService.finish(ctx, "⚠ انتهى العمل مع أخطاء", (parts + errors).joinToString("\n"))
+        }
+    }
+
     fun startAnalysis() {
         val uri = videoUri ?: return
         if (apiKeys.isEmpty()) { aiStep = StepUi(StepStatus.ERROR, "أضف مفتاح Gemini API في الإعدادات"); return }
@@ -349,6 +391,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 aiStep = StepUi(StepStatus.ERROR, e.message ?: e.javaClass.simpleName)
             }
         }
+        ensureMonitor()
     }
 
     fun startVideo() {
@@ -358,7 +401,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر على الفيديو…", 0f)
                 val out = File(ctx.cacheDir, "framed_${System.currentTimeMillis()}.mp4")
-                val overlay = if (fullBranding) overlayFull else overlayFrameOnly
+                val overlay = when {
+                    noFrame -> null
+                    fullBranding -> overlayFull
+                    else -> overlayFrameOnly
+                }
                 VideoFramer(ctx).export(uri, trimStartMs, if (trimmed) trimEndMs else -1L, overlay, out) { p ->
                     videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر… $p%", p / 100f)
                 }
@@ -372,6 +419,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 videoStep = StepUi(StepStatus.ERROR, e.message ?: e.javaClass.simpleName)
             }
         }
+        ensureMonitor()
     }
 
     private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
