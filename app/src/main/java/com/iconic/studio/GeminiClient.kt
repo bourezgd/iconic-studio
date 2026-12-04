@@ -89,6 +89,7 @@ class GeminiClient(private val apiKey: String) {
                 status("التحليل بواسطة $m…")
                 return parse(generate(m, media, prompt, withSchema = true))
             } catch (e: GeminiException) {
+                if (isKeyError(e)) throw e
                 last = e
                 when (e.code) {
                     400 -> try { // some models reject responseSchema → retry with plain JSON mode
@@ -170,6 +171,14 @@ class GeminiClient(private val apiKey: String) {
     }
 
     companion object {
+        /** Invalid / expired / out-of-quota key → try the next key. */
+        fun isKeyError(e: Exception): Boolean {
+            if (e !is GeminiException) return false
+            val m = (e.message ?: "").lowercase()
+            return e.code == 401 || e.code == 403 || e.code == 429 ||
+                "api key" in m || "api_key" in m || "quota" in m || "expired" in m
+        }
+
         /** Text, blank line, then hashtags — always starting with #iconic #iconictv. */
         fun formatCaption(text: String, tags: List<String>): String {
             val all = mutableListOf("#iconic", "#iconictv")

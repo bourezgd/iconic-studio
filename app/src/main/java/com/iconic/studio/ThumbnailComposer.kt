@@ -53,18 +53,29 @@ object ThumbnailComposer {
             it in 'ﭐ'..'﷿' || it in 'ﹰ'..'﻿'
     }
 
-    fun compose(frame: Bitmap?, overlay: Bitmap, line1: String, line2: String): Bitmap {
-        val out = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+    /**
+     * @param zoom  user zoom on top of the cover fit (1 = fills the frame)
+     * @param offX  background centre offset in 1080x1920 canvas pixels
+     * @param scale output scale (0.5 for the live preview, 1 for the saved image)
+     */
+    fun compose(
+        frame: Bitmap?, overlay: Bitmap, line1: String, line2: String,
+        zoom: Float = 1f, offX: Float = 0f, offY: Float = 0f, scale: Float = 1f
+    ): Bitmap {
+        val out = Bitmap.createBitmap((W * scale).toInt(), (H * scale).toInt(), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
+        c.scale(scale, scale)
         c.drawColor(Color.BLACK)
         val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
         // 1) screenshot, cover + center crop
         if (frame != null) {
-            val s = max(W / frame.width.toFloat(), H / frame.height.toFloat())
+            val s = max(W / frame.width.toFloat(), H / frame.height.toFloat()) * zoom
             val dw = frame.width * s
             val dh = frame.height * s
-            val dst = RectF((W - dw) / 2f, (H - dh) / 2f, (W + dw) / 2f, (H + dh) / 2f)
+            val cx = W / 2f + offX
+            val cy = H / 2f + offY
+            val dst = RectF(cx - dw / 2f, cy - dh / 2f, cx + dw / 2f, cy + dh / 2f)
             c.drawBitmap(frame, null, dst, bmpPaint)
         }
 

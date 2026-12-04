@@ -5,9 +5,14 @@ import android.content.Context
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("iconic", Context.MODE_PRIVATE)
 
-    var apiKey: String
-        get() = sp.getString("apiKey", "") ?: ""
-        set(v) = sp.edit().putString("apiKey", v.trim()).apply()
+    /** Several Gemini keys, one per line; the next one is used when a key is exhausted/invalid. */
+    var apiKeys: List<String>
+        get() = (sp.getString("apiKeys", null) ?: sp.getString("apiKey", "") ?: "")
+            .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString("apiKeys", v.joinToString("\n")).apply()
+    var lastGoodKey: Int
+        get() = sp.getInt("lastGoodKey", 0)
+        set(v) = sp.edit().putInt("lastGoodKey", v).apply()
     var model: String
         get() = sp.getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL
         set(v) = sp.edit().putString("model", v.trim()).apply()

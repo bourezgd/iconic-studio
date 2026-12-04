@@ -10,7 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import android.graphics.ImageDecoder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -30,6 +32,8 @@ import java.util.Locale
 
 enum class StepStatus { IDLE, RUNNING, DONE, ERROR }
 
+enum class ThumbSource { FRAME, IMAGE }
+
 data class StepUi(val status: StepStatus = StepStatus.IDLE, val message: String = "", val progress: Float = -1f)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -38,7 +42,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
 
     // settings
-    var apiKey by mutableStateOf(prefs.apiKey)
+    val apiKeys = mutableStateListOf<String>().apply { addAll(prefs.apiKeys) }
     var model by mutableStateOf(prefs.model)
     var fullBranding by mutableStateOf(prefs.fullBranding)
     var thumbLang by mutableIntStateOf(prefs.thumbLang)
@@ -67,6 +71,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var line1 by mutableStateOf(""); private set
     var line2 by mutableStateOf(""); private set
     var thumbPreview by mutableStateOf<ImageBitmap?>(null); private set
+    var thumbSource by mutableStateOf(ThumbSource.FRAME); private set
+    var hasCustomImage by mutableStateOf(false); private set
+    private var customImage: Bitmap? = null
+    // background transform (canvas pixels), driven by pinch / drag on the preview
+    private var bgZoom = 1f
+    private var bgOffX = 0f
+    private var bgOffY = 0f
+    var transformed by mutableStateOf(false); private set
     var savedVideo by mutableStateOf<Uri?>(null); private set
     var savedThumb by mutableStateOf<Uri?>(null); private set
     var toast by mutableStateOf<String?>(null)
@@ -74,7 +86,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var retriever: MediaMetadataRetriever? = null
     private val retrieverLock = Mutex()
     private var frameBitmap: Bitmap? = null
-    private var thumbBitmap: Bitmap? = null
     private var composeJob: Job? = null
     private var aiJob: Job? = null
     private var videoJob: Job? = null
@@ -91,7 +102,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .copy(Bitmap.Config.ARGB_8888, false)
 
     fun saveSettings() {
-        prefs.apiKey = apiKey; prefs.model = model; prefs.fullBranding = fullBranding
+        prefs.apiKeys = apiKeys.toList(); prefs.model = model; prefs.fullBranding = fullBranding
         prefs.thumbLang = thumbLang; prefs.captionLang = captionLang
     }
 
@@ -183,19 +194,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         setLines(t.line1, t.line2)
     }
 
+    private val background get() = if (thumbSource == ThumbSource.IMAGE) customImage else frameBitmap
+
     private fun recompose(debounce: Long) {
         composeJob?.cancel()
         composeJob = viewModelScope.launch(Dispatchers.Default) {
             if (debounce > 0) delay(debounce)
-            val bmp = ThumbnailComposer.compose(frameBitmap, overlayFull, line1, line2)
-            thumbBitmap = bmp
+            // half-resolution live preview: fast enough to follow the fingers
+            val bmp = ThumbnailComposer.compose(background, overlayFull, line1, line2, bgZoom, bgOffX, bgOffY, 0.5f)
             thumbPreview = bmp.asImageBitmap()
         }
     }
 
-    fun saveThumbnail() {
-        val bmp = thumbBitmap ?: return
+    fun setSource(s: ThumbSource) {
+        if (s == thumbSource) return
+        thumbSource = s
+        resetTransform()
+    }
+
+    fun onImagePicked(uri: Uri?) {
+        if (uri == null) return
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val src = ImageDecoder.createSource(ctx.contentResolver, uri)
+                ImageDecoder.decodeBitmap(src) { dec, info, _ ->
+                    dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val m = maxOf(info.size.width, info.size.height)
+                    if (m > 2400) {
+                        val k = 2400f / m
+                        dec.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt())
+                    }
+                }
+            }.onSuccess {
+                customImage = it
+                hasCustomImage = true
+                thumbSource = ThumbSource.IMAGE
+                resetTransform()
+            }.onFailure { toast = "تعذر فتح الصورة" }
+        }
+    }
+
+    /**
+     * Pinch / drag on the preview. All values in canvas pixels (1080x1920):
+     * [cx],[cy] gesture centroid, [panX],[panY] movement, [zoom] scale factor of this step.
+     */
+    fun onTransform(cx: Float, cy: Float, panX: Float, panY: Float, zoom: Float) {
+        val newZoom = (bgZoom * zoom).coerceIn(0.3f, 6f)
+        val z = newZoom / bgZoom
+        val px = cx - ThumbnailComposer.W / 2f
+        val py = cy - ThumbnailComposer.H / 2f
+        bgOffX = px + (bgOffX - px) * z + panX
+        bgOffY = py + (bgOffY - py) * z + panY
+        bgZoom = newZoom
+        transformed = true
+        savedThumb = null
+        recompose(0)
+    }
+
+    fun resetTransform() {
+        bgZoom = 1f; bgOffX = 0f; bgOffY = 0f
+        transformed = false
+        savedThumb = null
+        recompose(0)
+    }
+
+    fun saveThumbnail() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = ThumbnailComposer.compose(background, overlayFull, line1, line2, bgZoom, bgOffX, bgOffY, 1f)
             runCatching { MediaSaver.saveImage(ctx, bmp, "iconic_thumb_${stamp()}") }
                 .onSuccess { savedThumb = it; toast = "تم حفظ الصورة المصغرة في Pictures/iconic" }
                 .onFailure { toast = "خطأ في الحفظ: ${it.message}" }
@@ -213,7 +278,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startAnalysis() {
         val uri = videoUri ?: return
-        if (apiKey.isBlank()) { aiStep = StepUi(StepStatus.ERROR, "أدخل مفتاح Gemini API في الإعدادات"); return }
+        if (apiKeys.isEmpty()) { aiStep = StepUi(StepStatus.ERROR, "أضف مفتاح Gemini API في الإعدادات"); return }
         if (aiJob?.isActive == true) return
         aiJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -234,12 +299,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 // 2) Gemini
                 aiStep = StepUi(StepStatus.RUNNING, "تجهيز الطلب…")
-                val client = GeminiClient(apiKey)
-                val part = client.mediaPart(mediaFile, mime) { aiStep = StepUi(StepStatus.RUNNING, it) }
                 val prompt = Prompts.build(Prompts.LANGS[thumbLang], Prompts.LANGS[captionLang], hint)
-                val res = client.analyze(part, prompt, listOf(model) + Prefs.FALLBACK_MODELS) {
-                    aiStep = StepUi(StepStatus.RUNNING, it)
+                val keys = apiKeys.toList()
+                val first = prefs.lastGoodKey.coerceIn(0, keys.size - 1)
+                var res: Analysis? = null
+                var lastError: Exception? = null
+                // start with the last key that worked, then rotate through the others
+                for (k in keys.indices.map { (first + it) % keys.size }) {
+                    val tag = if (keys.size > 1) " [المفتاح ${k + 1}]" else ""
+                    try {
+                        val client = GeminiClient(keys[k])
+                        val part = client.mediaPart(mediaFile, mime) { aiStep = StepUi(StepStatus.RUNNING, it + tag) }
+                        res = client.analyze(part, prompt, listOf(model) + Prefs.FALLBACK_MODELS) {
+                            aiStep = StepUi(StepStatus.RUNNING, it + tag)
+                        }
+                        prefs.lastGoodKey = k
+                        break
+                    } catch (e: Exception) {
+                        lastError = e
+                        if (!GeminiClient.isKeyError(e)) throw e
+                        aiStep = StepUi(StepStatus.RUNNING, "المفتاح ${k + 1} لا يعمل — تجربة المفتاح التالي…")
+                    }
                 }
+                if (res == null) throw Exception("كل المفاتيح فشلت: ${lastError?.message}")
                 mediaFile.delete()
                 analysis = res
                 aiStep = StepUi(StepStatus.DONE, "تم: ${res.thumbnails.size} عناوين و ${res.captions.size} كابشن")

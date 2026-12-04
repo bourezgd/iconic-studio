@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
 fun MainScreen(vm: MainViewModel) {
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.onVideoPicked(it) }
-    var showSettings by remember { mutableStateOf(vm.apiKey.isBlank()) }
+    var showSettings by remember { mutableStateOf(vm.apiKeys.isEmpty()) }
 
     LaunchedEffect(vm.toast) {
         vm.toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.toast = null }
@@ -196,16 +199,36 @@ fun MainScreen(vm: MainViewModel) {
 @Composable
 private fun SettingsCard(vm: MainViewModel) {
     Section("الإعدادات") {
-        var visible by remember { mutableStateOf(false) }
-        OutlinedTextField(
-            value = vm.apiKey, onValueChange = { vm.apiKey = it; vm.saveSettings() },
-            label = { Text("مفتاح Gemini API") }, singleLine = true,
-            visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            trailingIcon = { TextButton(onClick = { visible = !visible }) { Text(if (visible) "إخفاء" else "إظهار") } },
-            modifier = Modifier.fillMaxWidth()
+        Text("مفاتيح Gemini API (${vm.apiKeys.size})", color = Color.White)
+        vm.apiKeys.forEachIndexed { i, k ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF231E3D)).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${i + 1}.", color = Cyan, modifier = Modifier.width(24.dp))
+                Text(maskKey(k), color = Color(0xFFCFC9EA), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { vm.apiKeys.removeAt(i); vm.saveSettings() }) { Text("حذف", color = Color(0xFFFF6B7A)) }
+            }
+        }
+        var newKey by remember { mutableStateOf("") }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = newKey, onValueChange = { newKey = it },
+                label = { Text(if (vm.apiKeys.isEmpty()) "مفتاح Gemini API" else "مفتاح إضافي") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.weight(1f)
+            )
+            Button(onClick = {
+                newKey.split(Regex("[\\s,]+")).map { it.trim() }.filter { it.isNotEmpty() && it !in vm.apiKeys }
+                    .forEach { vm.apiKeys.add(it) }
+                newKey = ""; vm.saveSettings()
+            }, enabled = newKey.isNotBlank()) { Text("إضافة") }
+        }
+        Text(
+            "عند انتهاء صلاحية مفتاح أو نفاد حصته يُستعمل المفتاح التالي تلقائياً. احصل على مفاتيح مجانية من aistudio.google.com",
+            color = Color(0xFF8F88B5), fontSize = 12.sp
         )
-        Text("احصل عليه مجاناً من aistudio.google.com ← Get API key", color = Color(0xFF8F88B5), fontSize = 12.sp)
         OutlinedTextField(
             value = vm.model, onValueChange = { vm.model = it; vm.saveSettings() },
             label = { Text("نموذج Gemini") }, singleLine = true, modifier = Modifier.fillMaxWidth()
@@ -239,43 +262,81 @@ private fun LangChips(selected: Int, onSelect: (Int) -> Unit) {
 @Composable
 private fun ThumbnailEditor(vm: MainViewModel) {
     val ctx = LocalContext.current
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.onImagePicked(it) }
+
+    // background source: video frame or custom image
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = vm.thumbSource == ThumbSource.FRAME, onClick = { vm.setSource(ThumbSource.FRAME) },
+            label = { Text("لقطة من الفيديو") }
+        )
+        FilterChip(
+            selected = vm.thumbSource == ThumbSource.IMAGE,
+            onClick = {
+                if (vm.hasCustomImage) vm.setSource(ThumbSource.IMAGE)
+                else imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            label = { Text("صورة مخصصة") }
+        )
+        if (vm.thumbSource == ThumbSource.IMAGE) TextButton(onClick = {
+            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }) { Text("تغيير الصورة") }
+    }
+
+    // live preview: pinch to zoom, drag to move the background (frame, logo, footer and text stay fixed)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        var boxW by remember { mutableStateOf(1) }
         Box(
-            Modifier.width(150.dp).aspectRatio(9f / 16f).clip(RoundedCornerShape(8.dp))
-                .border(1.dp, Color(0xFF3A3360), RoundedCornerShape(8.dp)).background(Color.Black),
+            Modifier.height(440.dp).aspectRatio(9f / 16f).clip(RoundedCornerShape(10.dp))
+                .border(1.dp, Color(0xFF3A3360), RoundedCornerShape(10.dp)).background(Color.Black)
+                .onSizeChanged { boxW = maxOf(1, it.width) }
+                .pointerInput(Unit) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val k = ThumbnailComposer.W / boxW.toFloat()
+                        vm.onTransform(centroid.x * k, centroid.y * k, pan.x * k, pan.y * k, zoom)
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             val img = vm.thumbPreview
             if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             else CircularProgressIndicator(Modifier.size(28.dp))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = vm.line1, onValueChange = { vm.setLines(it, vm.line2) },
-                label = { Text("السطر 1 (المربع البنفسجي)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = vm.line2, onValueChange = { vm.setLines(vm.line1, it) },
-                label = { Text("السطر 2 (المربع الأبيض)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
-            Button(onClick = { vm.saveThumbnail() }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (vm.savedThumb == null) "حفظ الصورة" else "✓ محفوظة")
-            }
-            vm.savedThumb?.let { u -> OutlinedButton(onClick = { share(ctx, u, "image/jpeg") }, Modifier.fillMaxWidth()) { Text("مشاركة") } }
-        }
     }
-    // frame picker
-    Text("اختيار اللقطة: ${fmt(vm.frameMs.toLong())}", color = Color(0xFFCFC9EA), fontSize = 13.sp)
-    // slider is LTR so dragging right = later in the video
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { vm.nudgeFrame(-200) }) { Text("‹") }
-            Slider(
-                value = vm.frameMs, onValueChange = { vm.frameMs = it },
-                onValueChangeFinished = { vm.loadFrame() },
-                valueRange = vm.trimStartMs.toFloat()..maxOf(vm.trimStartMs + 1f, vm.trimEndMs.toFloat()), modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { vm.nudgeFrame(200) }) { Text("›") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("بإصبعين: تكبير وتصغير • بإصبع: تحريك الصورة", color = Color(0xFF8F88B5), fontSize = 12.sp, modifier = Modifier.weight(1f))
+        if (vm.transformed) TextButton(onClick = { vm.resetTransform() }) { Text("إعادة الضبط") }
+    }
+
+    OutlinedTextField(
+        value = vm.line1, onValueChange = { vm.setLines(it, vm.line2) },
+        label = { Text("السطر 1 (المربع البنفسجي)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = vm.line2, onValueChange = { vm.setLines(vm.line1, it) },
+        label = { Text("السطر 2 (المربع الأبيض)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { vm.saveThumbnail() }, modifier = Modifier.weight(1f)) {
+            Text(if (vm.savedThumb == null) "حفظ الصورة المصغرة" else "✓ محفوظة")
+        }
+        vm.savedThumb?.let { u -> OutlinedButton(onClick = { share(ctx, u, "image/jpeg") }, Modifier.weight(1f)) { Text("مشاركة") } }
+    }
+
+    // frame picker (only for the video-frame source)
+    if (vm.thumbSource == ThumbSource.FRAME) {
+        Text("اختيار اللقطة: ${fmt(vm.frameMs.toLong())}", color = Color(0xFFCFC9EA), fontSize = 13.sp)
+        // slider is LTR so dragging right = later in the video
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { vm.nudgeFrame(-200) }) { Text("‹") }
+                Slider(
+                    value = vm.frameMs, onValueChange = { vm.frameMs = it },
+                    onValueChangeFinished = { vm.loadFrame() },
+                    valueRange = vm.trimStartMs.toFloat()..maxOf(vm.trimStartMs + 1f, vm.trimEndMs.toFloat()), modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { vm.nudgeFrame(200) }) { Text("›") }
+            }
         }
     }
     // Gemini suggestions
@@ -363,6 +424,9 @@ private fun Section(title: String, content: @Composable () -> Unit) {
         }
     }
 }
+
+private fun maskKey(k: String): String =
+    if (k.length <= 10) "••••" else k.take(6) + "••••••" + k.takeLast(4)
 
 internal fun fmt(ms: Long): String {
     val s = ms / 1000
