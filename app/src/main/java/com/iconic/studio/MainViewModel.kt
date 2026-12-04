@@ -54,6 +54,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleNoFrame(v: Boolean) {
         if (v == noFrame) return
         noFrame = v
+        autosave()
         if (videoStep.status == StepStatus.DONE || videoStep.status == StepStatus.ERROR) {
             videoStep = StepUi(StepStatus.IDLE, if (v) "اخترت بدون كادر — أعد التصدير" else "اخترت الكادر — أعد التصدير")
             savedVideo = null
@@ -81,7 +82,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var selectedThumb by mutableIntStateOf(-1)
     var selectedCaption by mutableIntStateOf(0); private set
 
-    fun chooseCaption(i: Int) { selectedCaption = i; persistProject() }
+    fun chooseCaption(i: Int) { selectedCaption = i; autosave() }
 
     // ───────────────────────── projects ─────────────────────────
 
@@ -96,20 +97,111 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var sourcePath: String? = null
+    private var copyingSource = false
+    private var customImagePath: String? = null
+    private var lastVideo: Uri? = null      // last exported video, kept in the project even if the trim changes
+    private var lastThumb: Uri? = null
+    private var autosaveJob: Job? = null
+
     /** Saves the current work as a project named after the uploaded file. */
     fun persistProject() {
-        if (videoUri == null) return
+        val uri = videoUri ?: return
         val id = projectId ?: System.currentTimeMillis().toString().also { projectId = it; projectCreated = System.currentTimeMillis() }
         val a = analysis
-        val p = Project(
+        val snapshot = Project(
             id = id, name = videoName.substringBeforeLast('.').ifBlank { videoName }, created = projectCreated,
             updated = System.currentTimeMillis(),
-            videoUri = savedVideo?.toString(), thumbUri = savedThumb?.toString(),
+            videoUri = (savedVideo ?: lastVideo)?.toString(), thumbUri = (savedThumb ?: lastThumb)?.toString(),
             line1 = line1, line2 = line2, captions = a?.captions.orEmpty(), selectedCaption = selectedCaption,
             speaker = a?.speaker.orEmpty(), transcript = a?.transcript.orEmpty(), noFrame = noFrame,
-            trimStartMs = trimStartMs, trimEndMs = trimEndMs
+            trimStartMs = trimStartMs, trimEndMs = trimEndMs,
+            sourcePath = sourcePath, summary = a?.summary.orEmpty(), thumbnails = a?.thumbnails.orEmpty(),
+            selectedThumb = selectedThumb, hint = hint, thumbSource = thumbSource.name,
+            customImagePath = customImagePath, frameMs = frameMs, bgZoom = bgZoom, bgOffX = bgOffX, bgOffY = bgOffY
         )
-        viewModelScope.launch(Dispatchers.IO) { ProjectStore.save(ctx, p); loadProjects() }
+        val img = customImage
+        val useImage = thumbSource == ThumbSource.IMAGE
+        viewModelScope.launch(Dispatchers.IO) {
+            var p = snapshot
+            // private copy of the custom background image
+            if (img != null && customImagePath == null && useImage) {
+                runCatching {
+                    val f = java.io.File(ProjectStore.mediaDir(ctx, id), "custom_${System.currentTimeMillis()}.jpg")
+                    f.outputStream().use { img.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    customImagePath = f.absolutePath
+                    p = p.copy(customImagePath = f.absolutePath)
+                }
+            }
+            ProjectStore.save(ctx, p)
+            loadProjects()
+            // private copy of the source video, so the project can be fully re-edited later
+            if (sourcePath == null && !copyingSource && uri.scheme != "file") {
+                copyingSource = true
+                runCatching {
+                    val ext = videoName.substringAfterLast('.', "mp4").take(5)
+                    val f = java.io.File(ProjectStore.mediaDir(ctx, id), "source.$ext")
+                    ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+                    if (projectId == id) sourcePath = f.absolutePath
+                    ProjectStore.get(ctx, id)?.let { ProjectStore.save(ctx, it.copy(sourcePath = f.absolutePath)) }
+                    loadProjects()
+                }
+                copyingSource = false
+            }
+        }
+    }
+
+    /** Debounced save for small edits (texts, trim, background, frame…). */
+    private fun autosave() {
+        if (projectId == null) return
+        autosaveJob?.cancel()
+        autosaveJob = viewModelScope.launch { delay(800); persistProject() }
+    }
+
+    /**
+     * Reopens a project in the editor exactly as it was. Returns false when the private copy of the
+     * source video is gone (old project or cleaned) — then only the re-publish view is possible.
+     */
+    fun openProject(p: Project): Boolean {
+        if (!p.editable) return false
+        if (busy) { toast = "انتظر انتهاء العمل الجاري"; return true }
+        projectId = p.id; projectCreated = p.created
+        sourcePath = p.sourcePath; customImagePath = p.customImagePath
+        val src = Uri.fromFile(java.io.File(p.sourcePath!!))
+        videoUri = src
+        videoName = p.name
+        hint = p.hint
+        noFrame = p.noFrame
+        analysis = if (p.captions.isNotEmpty() || p.thumbnails.isNotEmpty())
+            Analysis(p.speaker, p.summary, p.transcript, p.thumbnails, p.captions) else null
+        selectedThumb = p.selectedThumb
+        selectedCaption = p.selectedCaption
+        line1 = p.line1; line2 = p.line2
+        bgZoom = p.bgZoom; bgOffX = p.bgOffX; bgOffY = p.bgOffY
+        transformed = bgZoom != 1f || bgOffX != 0f || bgOffY != 0f
+        customImage = null; hasCustomImage = false
+        thumbSource = if (p.thumbSource == "IMAGE") ThumbSource.IMAGE else ThumbSource.FRAME
+        audioStep = StepUi(); aiStep = StepUi(); videoStep = StepUi()
+        savedVideo = null; savedThumb = null; lastVideo = null; lastThumb = null
+        viewModelScope.launch(Dispatchers.IO) {
+            if (ProjectStore.exists(ctx, p.videoUri)) {
+                savedVideo = Uri.parse(p.videoUri); lastVideo = savedVideo
+                videoStep = StepUi(StepStatus.DONE, "محفوظ في Movies/iconic")
+            }
+            if (ProjectStore.exists(ctx, p.thumbUri)) { savedThumb = Uri.parse(p.thumbUri); lastThumb = savedThumb }
+            if (analysis != null) {
+                audioStep = StepUi(StepStatus.DONE, "من المشروع")
+                aiStep = StepUi(StepStatus.DONE, "من المشروع: ${p.thumbnails.size} عناوين و ${p.captions.size} كابشن")
+            }
+            p.customImagePath?.let { path ->
+                runCatching { BitmapFactory.decodeFile(path)?.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()?.let {
+                    customImage = it; hasCustomImage = true
+                }
+            }
+            if (thumbSource == ThumbSource.IMAGE && customImage == null) thumbSource = ThumbSource.FRAME
+            loadVideo(src, p.trimStartMs to p.trimEndMs, p.frameMs)
+        }
+        return true
     }
 
     fun updateProject(p: Project) {
@@ -117,7 +209,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteProject(id: String) {
-        if (id == projectId) projectId = null
+        if (id == projectId) { projectId = null; sourcePath = null; customImagePath = null }
         viewModelScope.launch(Dispatchers.IO) { ProjectStore.delete(ctx, id); loadProjects() }
     }
     var line1 by mutableStateOf(""); private set
@@ -166,9 +258,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         analysis = null; selectedThumb = -1; savedVideo = null; savedThumb = null
         audioStep = StepUi(); aiStep = StepUi(); videoStep = StepUi()
         line1 = ""; line2 = ""; selectedCaption = 0
-        projectId = null
+        projectId = null; sourcePath = null; customImagePath = null; lastVideo = null; lastThumb = null
+        customImage = null; hasCustomImage = false; thumbSource = ThumbSource.FRAME
+        bgZoom = 1f; bgOffX = 0f; bgOffY = 0f; transformed = false
         videoName = queryName(uri)
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) { loadVideo(uri, null, -1f) }
+    }
+
+    /** Opens the video for preview / frames. [trim] null = whole video. */
+    private suspend fun loadVideo(uri: Uri, trim: Pair<Long, Long>?, frame: Float) {
+        run {
             val ok = retrieverLock.withLock {
                 retriever?.release()
                 retriever = null
@@ -177,9 +276,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     durationMs = retriever?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 }.isSuccess
             }
-            if (!ok) { toast = "تعذر قراءة الفيديو"; return@launch }
-            trimStartMs = 0L; trimEndMs = durationMs
-            frameMs = durationMs / 3f
+            if (!ok) { toast = "تعذر قراءة الفيديو"; return }
+            if (trim != null && trim.second > trim.first && trim.second <= durationMs + 500) {
+                trimStartMs = trim.first; trimEndMs = trim.second.coerceAtMost(durationMs)
+            } else { trimStartMs = 0L; trimEndMs = durationMs }
+            frameMs = if (frame in trimStartMs.toFloat()..trimEndMs.toFloat()) frame else (trimStartMs + trimEndMs) / 2f
             loadFrame()
         }
     }
@@ -208,6 +309,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } else bmp
             frameBitmap = scaled
             recompose(0)
+            autosave()
         }
     }
 
@@ -229,6 +331,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             savedVideo = null
         }
         if (frameMs < s || frameMs > e) { frameMs = (s + e) / 2f; loadFrame() }
+        autosave()
     }
 
     fun resetTrim() = setTrim(0L, durationMs)
@@ -238,6 +341,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setLines(l1: String, l2: String) {
         line1 = l1; line2 = l2
         savedThumb = null
+        autosave()
         recompose(150)
     }
 
@@ -263,6 +367,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (s == thumbSource) return
         thumbSource = s
         resetTransform()
+        autosave()
     }
 
     fun onImagePicked(uri: Uri?) {
@@ -280,6 +385,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.onSuccess {
                 customImage = it
+                customImagePath = null
                 hasCustomImage = true
                 thumbSource = ThumbSource.IMAGE
                 resetTransform()
@@ -302,6 +408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         transformed = true
         savedThumb = null
         recompose(0)
+        autosave()
     }
 
     fun resetTransform() {
@@ -309,6 +416,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         transformed = false
         savedThumb = null
         recompose(0)
+        autosave()
     }
 
     fun saveThumbnail(onSaved: ((Uri) -> Unit)? = null) {
@@ -317,6 +425,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { MediaSaver.saveImage(ctx, bmp, "iconic_thumb_${stamp()}") }
                 .onSuccess {
                     savedThumb = it
+                    lastThumb = it
                     persistProject()
                     if (onSaved != null) withContext(Dispatchers.Main) { onSaved(it) }
                     else toast = "تم حفظ الصورة المصغرة في Pictures/iconic"
@@ -364,10 +473,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val found = cleanFound ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val rest = Cleanup.delete(ctx, found.uris)
+            found.projects.forEach { p ->
+                if (p.id == projectId) { sourcePath = null; customImagePath = null }
+                ProjectStore.dropMedia(ctx, p)
+            }
+            loadProjects()
             val deleted = found.uris.size - rest.size
             if (savedVideo in found.uris) savedVideo = null
             if (savedThumb in found.uris) savedThumb = null
-            if (deleted > 0) toast = "تم حذف $deleted ملف"
+            if (deleted > 0 || found.projects.isNotEmpty()) toast = "تم حذف $deleted ملف و ${found.projects.size} نسخة مصدر"
             if (rest.isNotEmpty()) withContext(Dispatchers.Main) { needSystem(rest) } else refreshClean()
         }
     }
@@ -482,6 +596,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     MediaSaver.saveVideo(ctx, out, "iconic_${stamp()}").also { out.delete() }
                 }
                 savedVideo = saved
+                lastVideo = saved
                 persistProject()
                 videoStep = StepUi(StepStatus.DONE, "تم الحفظ في Movies/iconic")
             } catch (e: Exception) {

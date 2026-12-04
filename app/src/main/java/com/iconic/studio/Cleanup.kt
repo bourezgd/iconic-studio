@@ -18,7 +18,10 @@ object Cleanup {
         ALL("الكل")
     }
 
-    data class Found(val uris: List<Uri>, val videos: Int, val images: Int, val bytes: Long)
+    data class Found(
+        val uris: List<Uri>, val videos: Int, val images: Int, val bytes: Long,
+        val projects: List<Project> = emptyList(), val sourceBytes: Long = 0L
+    )
 
     /** [from, to) in seconds since epoch (MediaStore DATE_ADDED unit). */
     private fun bounds(r: Range): Pair<Long, Long> {
@@ -62,7 +65,12 @@ object Cleanup {
                 }
             }
         }
-        return Found(uris, videos, images, bytes)
+        // private copies of the source videos kept for re-editing projects
+        val fromMs = from * 1000
+        val toMs = if (to == Long.MAX_VALUE) Long.MAX_VALUE else to * 1000
+        val projects = ProjectStore.list(ctx).filter { it.sourcePath != null && it.created >= fromMs && it.created < toMs }
+        val srcBytes = projects.sumOf { ProjectStore.mediaBytes(ctx, it.id) }
+        return Found(uris, videos, images, bytes, projects, srcBytes)
     }
 
     /** Deletes what it can directly; returns the files that need the user's confirmation (e.g. after a reinstall). */

@@ -108,7 +108,8 @@ fun ProjectsScreen(vm: MainViewModel, onBack: () -> Unit, onOpen: (Project) -> U
                             val title = listOf(p.line1, p.line2).filter { it.isNotBlank() }.joinToString(" / ")
                             if (title.isNotBlank()) Text(title, color = PCyan, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                (if (p.videoUri != null) "✓ فيديو  " else "✕ فيديو  ") +
+                                (if (p.editable) "✎ قابل للتعديل  " else "↻ إعادة نشر فقط  ") +
+                                    (if (p.videoUri != null) "✓ فيديو  " else "✕ فيديو  ") +
                                     (if (p.thumbUri != null) "✓ صورة  " else "✕ صورة  ") +
                                     (if (p.captions.isNotEmpty()) "✓ كابشن" else "✕ كابشن"),
                                 color = Color(0xFFCFC9EA), fontSize = 11.sp

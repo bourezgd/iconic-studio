@@ -126,7 +126,10 @@ fun MainScreen(vm: MainViewModel) {
     var screen by remember { mutableStateOf("main") }
     var opened by remember { mutableStateOf<Project?>(null) }
     when (screen) {
-        "projects" -> ProjectsScreen(vm, onBack = { screen = "main" }, onOpen = { opened = it; screen = "detail" })
+        "projects" -> ProjectsScreen(vm, onBack = { screen = "main" }, onOpen = {
+            // editable projects open in the full editor; old/cleaned ones in the re-publish view
+            if (vm.openProject(it)) screen = "main" else { opened = it; screen = "detail" }
+        })
         "detail" -> opened?.let { ProjectDetail(vm, it, onBack = { screen = "projects" }) } ?: run { screen = "projects" }
         else -> EditorScreen(vm, onProjects = { screen = "projects" })
     }
@@ -262,6 +265,14 @@ private fun FinalShareCard(vm: MainViewModel) {
                     modifier = Modifier.weight(1f)
                 ) { Text("تيليجرام") }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.savedVideo?.let { shareFiles(ctx, listOf(it), vm.finalText, null) } }, modifier = Modifier.weight(1f)) {
+                    Text("الفيديو فقط")
+                }
+                OutlinedButton(onClick = {
+                    vm.prepareFinalPackage { _, t, txt -> shareFiles(ctx, listOf(t), txt, null) }
+                }, modifier = Modifier.weight(1f)) { Text("الصورة فقط") }
+            }
             Text("النص يُنسخ أيضاً تلقائياً، فإن لم يظهر مع الملفات الصقه مباشرة.", color = Color(0xFF8F88B5), fontSize = 12.sp)
         }
     }
@@ -370,13 +381,13 @@ private fun CleanupCard(vm: MainViewModel) {
     Text(
         when {
             f == null -> "جارٍ الحساب…"
-            f.uris.isEmpty() -> "لا توجد ملفات في هذه الفترة"
-            else -> "${f.videos} فيديو و ${f.images} صورة — ${Cleanup.sizeText(f.bytes)}"
+            f.uris.isEmpty() && f.projects.isEmpty() -> "لا توجد ملفات في هذه الفترة"
+            else -> "${f.videos} فيديو و ${f.images} صورة و ${f.projects.size} فيديو مصدر للمشاريع — ${Cleanup.sizeText(f.bytes + f.sourceBytes)}"
         },
         color = Cyan, fontSize = 13.sp
     )
     Button(
-        onClick = { confirm = true }, enabled = (f?.uris?.size ?: 0) > 0, modifier = Modifier.fillMaxWidth(),
+        onClick = { confirm = true }, enabled = f != null && (f.uris.isNotEmpty() || f.projects.isNotEmpty()), modifier = Modifier.fillMaxWidth(),
         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3263A))
     ) { Text("حذف") }
 
@@ -384,7 +395,7 @@ private fun CleanupCard(vm: MainViewModel) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("تأكيد الحذف") },
-            text = { Text("سيتم حذف ${f.videos} فيديو و ${f.images} صورة (${vm.cleanRange.label}) نهائياً من الهاتف. هل تريد المتابعة؟") },
+            text = { Text("سيتم حذف ${f.videos} فيديو و ${f.images} صورة و ${f.projects.size} فيديو مصدر (${vm.cleanRange.label}) نهائياً من الهاتف. تبقى المشاريع في القائمة لإعادة النشر بكابشناتها، لكن ما حُذف مصدره لا يمكن إعادة تعديله. هل تريد المتابعة؟") },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = false
@@ -560,7 +571,7 @@ private fun StepRow(title: String, s: StepUi, onRetry: (() -> Unit)?) {
                 Text(title, color = Color.White, fontSize = 14.sp)
                 if (s.message.isNotBlank()) Text(s.message, color = col, fontSize = 12.sp)
             }
-            if (onRetry != null && s.status == StepStatus.ERROR) TextButton(onClick = onRetry) { Text("إعادة") }
+            if (onRetry != null && (s.status == StepStatus.ERROR || s.status == StepStatus.DONE)) TextButton(onClick = onRetry) { Text("إعادة") }
             if (onRetry != null && s.status == StepStatus.IDLE && s.message.isNotBlank()) TextButton(onClick = onRetry) { Text("تصدير") }
         }
         if (s.status == StepStatus.RUNNING) {
