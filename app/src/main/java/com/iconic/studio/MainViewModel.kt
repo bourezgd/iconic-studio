@@ -1,0 +1,256 @@
+package com.iconic.studio
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class StepStatus { IDLE, RUNNING, DONE, ERROR }
+
+data class StepUi(val status: StepStatus = StepStatus.IDLE, val message: String = "", val progress: Float = -1f)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val ctx get() = getApplication<Application>()
+    val prefs = Prefs(app)
+
+    // settings
+    var apiKey by mutableStateOf(prefs.apiKey)
+    var model by mutableStateOf(prefs.model)
+    var fullBranding by mutableStateOf(prefs.fullBranding)
+    var thumbLang by mutableIntStateOf(prefs.thumbLang)
+    var captionLang by mutableIntStateOf(prefs.captionLang)
+    var hint by mutableStateOf("")
+
+    // video
+    var videoUri by mutableStateOf<Uri?>(null); private set
+    var videoName by mutableStateOf(""); private set
+    var durationMs by mutableLongStateOf(0L); private set
+    var frameMs by mutableFloatStateOf(0f)
+
+    // steps
+    var audioStep by mutableStateOf(StepUi()); private set
+    var aiStep by mutableStateOf(StepUi()); private set
+    var videoStep by mutableStateOf(StepUi()); private set
+
+    // results
+    var analysis by mutableStateOf<Analysis?>(null); private set
+    var selectedThumb by mutableIntStateOf(-1)
+    var line1 by mutableStateOf(""); private set
+    var line2 by mutableStateOf(""); private set
+    var thumbPreview by mutableStateOf<ImageBitmap?>(null); private set
+    var savedVideo by mutableStateOf<Uri?>(null); private set
+    var savedThumb by mutableStateOf<Uri?>(null); private set
+    var toast by mutableStateOf<String?>(null)
+
+    private var retriever: MediaMetadataRetriever? = null
+    private val retrieverLock = Mutex()
+    private var frameBitmap: Bitmap? = null
+    private var thumbBitmap: Bitmap? = null
+    private var composeJob: Job? = null
+    private var aiJob: Job? = null
+    private var videoJob: Job? = null
+
+    private val overlayFull: Bitmap by lazy { loadAsset("frame_full.png") }
+    private val overlayFrameOnly: Bitmap by lazy { loadAsset("frame_only.png") }
+
+    val busy get() = aiJob?.isActive == true || videoJob?.isActive == true
+
+    init { ThumbnailComposer.init(app) }
+
+    private fun loadAsset(name: String): Bitmap =
+        ctx.assets.open(name).use { BitmapFactory.decodeStream(it) }
+            .copy(Bitmap.Config.ARGB_8888, false)
+
+    fun saveSettings() {
+        prefs.apiKey = apiKey; prefs.model = model; prefs.fullBranding = fullBranding
+        prefs.thumbLang = thumbLang; prefs.captionLang = captionLang
+    }
+
+    // ───────────────────────── video selection ─────────────────────────
+
+    fun onVideoPicked(uri: Uri?) {
+        if (uri == null || busy) return
+        videoUri = uri
+        analysis = null; selectedThumb = -1; savedVideo = null; savedThumb = null
+        audioStep = StepUi(); aiStep = StepUi(); videoStep = StepUi()
+        line1 = ""; line2 = ""
+        videoName = queryName(uri)
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = retrieverLock.withLock {
+                retriever?.release()
+                retriever = null
+                runCatching {
+                    retriever = MediaMetadataRetriever().apply { setDataSource(ctx, uri) }
+                    durationMs = retriever?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                }.isSuccess
+            }
+            if (!ok) { toast = "تعذر قراءة الفيديو"; return@launch }
+            frameMs = durationMs / 3f
+            loadFrame()
+        }
+    }
+
+    private fun queryName(uri: Uri): String = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull() ?: "video.mp4"
+
+    /** Grab the frame at [frameMs] (called when the slider is released). */
+    fun loadFrame() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = retrieverLock.withLock {
+                runCatching {
+                    retriever?.getFrameAtTime((frameMs * 1000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                }.getOrNull()
+            } ?: return@launch
+            val scaled = if (maxOf(bmp.width, bmp.height) > 2400) {
+                val s = 2400f / maxOf(bmp.width, bmp.height)
+                Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt(), (bmp.height * s).toInt(), true)
+            } else bmp
+            frameBitmap = scaled
+            recompose(0)
+        }
+    }
+
+    fun nudgeFrame(deltaMs: Long) {
+        frameMs = (frameMs + deltaMs).coerceIn(0f, durationMs.toFloat())
+        loadFrame()
+    }
+
+    // ───────────────────────── thumbnail ─────────────────────────
+
+    fun setLines(l1: String, l2: String) {
+        line1 = l1; line2 = l2
+        savedThumb = null
+        recompose(150)
+    }
+
+    fun chooseThumb(i: Int) {
+        val t = analysis?.thumbnails?.getOrNull(i) ?: return
+        selectedThumb = i
+        setLines(t.line1, t.line2)
+    }
+
+    private fun recompose(debounce: Long) {
+        composeJob?.cancel()
+        composeJob = viewModelScope.launch(Dispatchers.Default) {
+            if (debounce > 0) delay(debounce)
+            val bmp = ThumbnailComposer.compose(frameBitmap, overlayFull, line1, line2)
+            thumbBitmap = bmp
+            thumbPreview = bmp.asImageBitmap()
+        }
+    }
+
+    fun saveThumbnail() {
+        val bmp = thumbBitmap ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { MediaSaver.saveImage(ctx, bmp, "iconic_thumb_${stamp()}") }
+                .onSuccess { savedThumb = it; toast = "تم حفظ الصورة المصغرة في Pictures/iconic" }
+                .onFailure { toast = "خطأ في الحفظ: ${it.message}" }
+        }
+    }
+
+    // ───────────────────────── pipeline ─────────────────────────
+
+    fun startAll() {
+        if (videoUri == null) { toast = "اختر فيديو أولاً"; return }
+        saveSettings()
+        startAnalysis()
+        startVideo()
+    }
+
+    fun startAnalysis() {
+        val uri = videoUri ?: return
+        if (apiKey.isBlank()) { aiStep = StepUi(StepStatus.ERROR, "أدخل مفتاح Gemini API في الإعدادات"); return }
+        if (aiJob?.isActive == true) return
+        aiJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // 1) video → audio
+                audioStep = StepUi(StepStatus.RUNNING, "استخراج الصوت…")
+                val aac = File(ctx.cacheDir, "audio_${System.currentTimeMillis()}.aac")
+                val extracted = AudioExtractor.extractAac(ctx, uri, aac)
+                val (mediaFile, mime) = if (extracted != null) {
+                    audioStep = StepUi(StepStatus.DONE, "تم استخراج الصوت (${extracted.length() / 1024} KB)")
+                    extracted to "audio/aac"
+                } else {
+                    // non-AAC audio: send the video file itself
+                    val v = File(ctx.cacheDir, "src_${System.currentTimeMillis()}.mp4")
+                    ctx.contentResolver.openInputStream(uri)!!.use { i -> v.outputStream().use { i.copyTo(it) } }
+                    audioStep = StepUi(StepStatus.DONE, "الصوت ليس AAC — سيُرسل الفيديو مباشرة")
+                    v to "video/mp4"
+                }
+
+                // 2) Gemini
+                aiStep = StepUi(StepStatus.RUNNING, "تجهيز الطلب…")
+                val client = GeminiClient(apiKey)
+                val part = client.mediaPart(mediaFile, mime) { aiStep = StepUi(StepStatus.RUNNING, it) }
+                val prompt = Prompts.build(Prompts.LANGS[thumbLang], Prompts.LANGS[captionLang], hint)
+                val res = client.analyze(part, prompt, listOf(model) + Prefs.FALLBACK_MODELS) {
+                    aiStep = StepUi(StepStatus.RUNNING, it)
+                }
+                mediaFile.delete()
+                analysis = res
+                aiStep = StepUi(StepStatus.DONE, "تم: ${res.thumbnails.size} عناوين و ${res.captions.size} كابشن")
+                withContext(Dispatchers.Main) { if (res.thumbnails.isNotEmpty() && line1.isBlank()) chooseThumb(0) }
+            } catch (e: Exception) {
+                if (audioStep.status == StepStatus.RUNNING) audioStep = StepUi(StepStatus.ERROR, e.message ?: "خطأ")
+                aiStep = StepUi(StepStatus.ERROR, e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun startVideo() {
+        val uri = videoUri ?: return
+        if (videoJob?.isActive == true) return
+        videoJob = viewModelScope.launch {
+            try {
+                videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر على الفيديو…", 0f)
+                val out = File(ctx.cacheDir, "framed_${System.currentTimeMillis()}.mp4")
+                val overlay = if (fullBranding) overlayFull else overlayFrameOnly
+                VideoFramer(ctx).export(uri, overlay, out) { p ->
+                    videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر… $p%", p / 100f)
+                }
+                videoStep = StepUi(StepStatus.RUNNING, "الحفظ في المعرض…", 1f)
+                val saved = withContext(Dispatchers.IO) {
+                    MediaSaver.saveVideo(ctx, out, "iconic_${stamp()}").also { out.delete() }
+                }
+                savedVideo = saved
+                videoStep = StepUi(StepStatus.DONE, "تم الحفظ في Movies/iconic")
+            } catch (e: Exception) {
+                videoStep = StepUi(StepStatus.ERROR, e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+    override fun onCleared() {
+        retriever?.release()
+        super.onCleared()
+    }
+}
