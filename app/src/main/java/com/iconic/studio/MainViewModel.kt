@@ -79,7 +79,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // results
     var analysis by mutableStateOf<Analysis?>(null); private set
     var selectedThumb by mutableIntStateOf(-1)
-    var selectedCaption by mutableIntStateOf(0)
+    var selectedCaption by mutableIntStateOf(0); private set
+
+    fun chooseCaption(i: Int) { selectedCaption = i; persistProject() }
+
+    // ───────────────────────── projects ─────────────────────────
+
+    val projects = mutableStateListOf<Project>()
+    private var projectId: String? = null
+    private var projectCreated = 0L
+
+    fun loadProjects() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val l = ProjectStore.list(ctx)
+            withContext(Dispatchers.Main) { projects.clear(); projects.addAll(l) }
+        }
+    }
+
+    /** Saves the current work as a project named after the uploaded file. */
+    fun persistProject() {
+        if (videoUri == null) return
+        val id = projectId ?: System.currentTimeMillis().toString().also { projectId = it; projectCreated = System.currentTimeMillis() }
+        val a = analysis
+        val p = Project(
+            id = id, name = videoName.substringBeforeLast('.').ifBlank { videoName }, created = projectCreated,
+            updated = System.currentTimeMillis(),
+            videoUri = savedVideo?.toString(), thumbUri = savedThumb?.toString(),
+            line1 = line1, line2 = line2, captions = a?.captions.orEmpty(), selectedCaption = selectedCaption,
+            speaker = a?.speaker.orEmpty(), transcript = a?.transcript.orEmpty(), noFrame = noFrame,
+            trimStartMs = trimStartMs, trimEndMs = trimEndMs
+        )
+        viewModelScope.launch(Dispatchers.IO) { ProjectStore.save(ctx, p); loadProjects() }
+    }
+
+    fun updateProject(p: Project) {
+        viewModelScope.launch(Dispatchers.IO) { ProjectStore.save(ctx, p); loadProjects() }
+    }
+
+    fun deleteProject(id: String) {
+        if (id == projectId) projectId = null
+        viewModelScope.launch(Dispatchers.IO) { ProjectStore.delete(ctx, id); loadProjects() }
+    }
     var line1 by mutableStateOf(""); private set
     var line2 by mutableStateOf(""); private set
     var thumbPreview by mutableStateOf<ImageBitmap?>(null); private set
@@ -107,7 +147,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val busy get() = aiJob?.isActive == true || videoJob?.isActive == true
 
-    init { ThumbnailComposer.init(app) }
+    init { ThumbnailComposer.init(app); loadProjects() }
 
     private fun loadAsset(name: String): Bitmap =
         ctx.assets.open(name).use { BitmapFactory.decodeStream(it) }
@@ -125,7 +165,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         videoUri = uri
         analysis = null; selectedThumb = -1; savedVideo = null; savedThumb = null
         audioStep = StepUi(); aiStep = StepUi(); videoStep = StepUi()
-        line1 = ""; line2 = ""
+        line1 = ""; line2 = ""; selectedCaption = 0
+        projectId = null
         videoName = queryName(uri)
         viewModelScope.launch(Dispatchers.IO) {
             val ok = retrieverLock.withLock {
@@ -276,6 +317,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { MediaSaver.saveImage(ctx, bmp, "iconic_thumb_${stamp()}") }
                 .onSuccess {
                     savedThumb = it
+                    persistProject()
                     if (onSaved != null) withContext(Dispatchers.Main) { onSaved(it) }
                     else toast = "تم حفظ الصورة المصغرة في Pictures/iconic"
                 }
@@ -301,6 +343,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startAll() {
         if (videoUri == null) { toast = "اختر فيديو أولاً"; return }
         saveSettings()
+        persistProject()
         startAnalysis()
         startVideo()
     }
@@ -408,6 +451,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (res == null) throw Exception("كل المفاتيح فشلت: ${lastError?.message}")
                 mediaFile.delete()
                 analysis = res
+                persistProject()
                 aiStep = StepUi(StepStatus.DONE, "تم: ${res.thumbnails.size} عناوين و ${res.captions.size} كابشن")
                 withContext(Dispatchers.Main) { if (res.thumbnails.isNotEmpty() && line1.isBlank()) chooseThumb(0) }
             } catch (e: Exception) {
@@ -438,6 +482,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     MediaSaver.saveVideo(ctx, out, "iconic_${stamp()}").also { out.delete() }
                 }
                 savedVideo = saved
+                persistProject()
                 videoStep = StepUi(StepStatus.DONE, "تم الحفظ في Movies/iconic")
             } catch (e: Exception) {
                 videoStep = StepUi(StepStatus.ERROR, e.message ?: e.javaClass.simpleName)

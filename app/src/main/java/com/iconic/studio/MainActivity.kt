@@ -123,6 +123,17 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
+    var screen by remember { mutableStateOf("main") }
+    var opened by remember { mutableStateOf<Project?>(null) }
+    when (screen) {
+        "projects" -> ProjectsScreen(vm, onBack = { screen = "main" }, onOpen = { opened = it; screen = "detail" })
+        "detail" -> opened?.let { ProjectDetail(vm, it, onBack = { screen = "projects" }) } ?: run { screen = "projects" }
+        else -> EditorScreen(vm, onProjects = { screen = "projects" })
+    }
+}
+
+@Composable
+fun EditorScreen(vm: MainViewModel, onProjects: () -> Unit) {
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.onVideoPicked(it) }
     var showSettings by remember { mutableStateOf(vm.apiKeys.isEmpty()) }
@@ -141,7 +152,8 @@ fun MainScreen(vm: MainViewModel) {
                 Text("iconic Studio", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Text("كادر • تحليل Gemini • صورة مصغرة • كابشن", color = Color(0xFFB9B3D6), fontSize = 13.sp)
             }
-            TextButton(onClick = { showSettings = !showSettings }) { Text(if (showSettings) "إخفاء الإعدادات" else "الإعدادات") }
+            TextButton(onClick = onProjects) { Text("المشاريع (${vm.projects.size})") }
+            TextButton(onClick = { showSettings = !showSettings }) { Text(if (showSettings) "إخفاء" else "الإعدادات") }
         }
         Box(Modifier.fillMaxWidth().height(3.dp).background(Brush.horizontalGradient(listOf(Cyan, Purple))))
 
@@ -205,7 +217,7 @@ fun MainScreen(vm: MainViewModel) {
                 if (a.speaker.isNotBlank()) Text("المتحدث: ${a.speaker}", color = Cyan, fontSize = 13.sp)
                 if (a.summary.isNotBlank()) Text(a.summary, color = Color(0xFFCFC9EA), fontSize = 13.sp)
                 Text("اضغط على كابشن لاختياره للنشر", color = Color(0xFF8F88B5), fontSize = 12.sp)
-                a.captions.forEachIndexed { i, c -> CaptionCard(i + 1, c, vm.selectedCaption == i) { vm.selectedCaption = i } }
+                a.captions.forEachIndexed { i, c -> CaptionCard(i + 1, c, vm.selectedCaption == i) { vm.chooseCaption(i) } }
             }
             if (a.transcript.isNotBlank()) Section("التفريغ") {
                 Text(a.transcript, color = Color(0xFFCFC9EA), fontSize = 13.sp)
@@ -256,12 +268,18 @@ private fun FinalShareCard(vm: MainViewModel) {
 }
 
 /** One message: video + thumbnail as files, caption as text (also copied to the clipboard). */
-private fun shareAll(ctx: Context, video: Uri, thumb: Uri, text: String, pkg: String?) {
+private fun shareAll(ctx: Context, video: Uri, thumb: Uri, text: String, pkg: String?) =
+    shareFiles(ctx, listOf(video, thumb), text, pkg)
+
+internal fun copyText(ctx: Context, text: String) = copy(ctx, text)
+
+internal fun shareFiles(ctx: Context, files: List<Uri>, text: String, pkg: String?) {
+    if (files.isEmpty()) return
     (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
         .setPrimaryClip(ClipData.newPlainText("iconic", text))
     val i = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
         type = "*/*"
-        putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(video, thumb))
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files))
         putExtra(Intent.EXTRA_TEXT, text)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (pkg != null) setPackage(pkg)
