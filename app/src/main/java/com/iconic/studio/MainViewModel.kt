@@ -68,6 +68,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // results
     var analysis by mutableStateOf<Analysis?>(null); private set
     var selectedThumb by mutableIntStateOf(-1)
+    var selectedCaption by mutableIntStateOf(0)
     var line1 by mutableStateOf(""); private set
     var line2 by mutableStateOf(""); private set
     var thumbPreview by mutableStateOf<ImageBitmap?>(null); private set
@@ -258,13 +259,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         recompose(0)
     }
 
-    fun saveThumbnail() {
+    fun saveThumbnail(onSaved: ((Uri) -> Unit)? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val bmp = ThumbnailComposer.compose(background, overlayFull, line1, line2, bgZoom, bgOffX, bgOffY, 1f)
             runCatching { MediaSaver.saveImage(ctx, bmp, "iconic_thumb_${stamp()}") }
-                .onSuccess { savedThumb = it; toast = "تم حفظ الصورة المصغرة في Pictures/iconic" }
+                .onSuccess {
+                    savedThumb = it
+                    if (onSaved != null) withContext(Dispatchers.Main) { onSaved(it) }
+                    else toast = "تم حفظ الصورة المصغرة في Pictures/iconic"
+                }
                 .onFailure { toast = "خطأ في الحفظ: ${it.message}" }
         }
+    }
+
+    /** Text sent with the final package: the chosen caption (or the thumbnail title if no caption yet). */
+    val finalText: String
+        get() = analysis?.captions?.getOrNull(selectedCaption)
+            ?: listOf(line1, line2).filter { it.isNotBlank() }.joinToString(" ")
+
+    /** Final package = framed video + final thumbnail (saved first if needed) + caption. */
+    fun prepareFinalPackage(onReady: (video: Uri, thumb: Uri, text: String) -> Unit) {
+        val video = savedVideo ?: run { toast = "صدّر الفيديو أولاً"; return }
+        val thumb = savedThumb
+        if (thumb != null) onReady(video, thumb, finalText)
+        else saveThumbnail { onReady(video, it, finalText) }
     }
 
     // ───────────────────────── pipeline ─────────────────────────

@@ -185,14 +185,74 @@ fun MainScreen(vm: MainViewModel) {
             Section("4. الكابشن") {
                 if (a.speaker.isNotBlank()) Text("المتحدث: ${a.speaker}", color = Cyan, fontSize = 13.sp)
                 if (a.summary.isNotBlank()) Text(a.summary, color = Color(0xFFCFC9EA), fontSize = 13.sp)
-                a.captions.forEachIndexed { i, c -> CaptionCard(i + 1, c) }
+                Text("اضغط على كابشن لاختياره للنشر", color = Color(0xFF8F88B5), fontSize = 12.sp)
+                a.captions.forEachIndexed { i, c -> CaptionCard(i + 1, c, vm.selectedCaption == i) { vm.selectedCaption = i } }
             }
             if (a.transcript.isNotBlank()) Section("التفريغ") {
                 Text(a.transcript, color = Color(0xFFCFC9EA), fontSize = 13.sp)
                 TextButton(onClick = { copy(ctx, a.transcript) }) { Text("نسخ التفريغ") }
             }
         }
+        // 5. final package
+        if (vm.savedVideo != null) FinalShareCard(vm)
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun FinalShareCard(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF241A45)),
+        border = BorderStroke(2.dp, Brush.horizontalGradient(listOf(Cyan, Purple))),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("5. إرسال الحزمة النهائية", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text("✓ الفيديو بالكادر", color = Cyan, fontSize = 13.sp)
+            Text(
+                if (vm.savedThumb != null) "✓ الصورة المصغرة" else "✓ الصورة المصغرة (ستُحفظ تلقائياً)",
+                color = Cyan, fontSize = 13.sp
+            )
+            Text("✓ النص:", color = Cyan, fontSize = 13.sp)
+            Text(vm.finalText.ifBlank { "—" }, color = Color(0xFFCFC9EA), fontSize = 13.sp, lineHeight = 19.sp)
+            Button(
+                onClick = { vm.prepareFinalPackage { v, t, txt -> shareAll(ctx, v, t, txt, null) } },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Purple)
+            ) { Text("مشاركة الكل (فيديو + صورة + نص)", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.prepareFinalPackage { v, t, txt -> shareAll(ctx, v, t, txt, "com.whatsapp") } },
+                    modifier = Modifier.weight(1f)
+                ) { Text("واتساب") }
+                OutlinedButton(
+                    onClick = { vm.prepareFinalPackage { v, t, txt -> shareAll(ctx, v, t, txt, "org.telegram.messenger") } },
+                    modifier = Modifier.weight(1f)
+                ) { Text("تيليجرام") }
+            }
+            Text("النص يُنسخ أيضاً تلقائياً، فإن لم يظهر مع الملفات الصقه مباشرة.", color = Color(0xFF8F88B5), fontSize = 12.sp)
+        }
+    }
+}
+
+/** One message: video + thumbnail as files, caption as text (also copied to the clipboard). */
+private fun shareAll(ctx: Context, video: Uri, thumb: Uri, text: String, pkg: String?) {
+    (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+        .setPrimaryClip(ClipData.newPlainText("iconic", text))
+    val i = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "*/*"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(video, thumb))
+        putExtra(Intent.EXTRA_TEXT, text)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (pkg != null) setPackage(pkg)
+    }
+    try {
+        ctx.startActivity(if (pkg == null) Intent.createChooser(i, "إرسال الحزمة") else i)
+    } catch (e: android.content.ActivityNotFoundException) {
+        // app not installed (e.g. WhatsApp Business / Telegram X): fall back to the chooser
+        i.setPackage(null)
+        ctx.startActivity(Intent.createChooser(i, "إرسال الحزمة"))
     }
 }
 
@@ -374,11 +434,15 @@ private fun ThumbnailEditor(vm: MainViewModel) {
 }
 
 @Composable
-private fun CaptionCard(n: Int, text: String) {
+private fun CaptionCard(n: Int, text: String, selected: Boolean, onSelect: () -> Unit) {
     val ctx = LocalContext.current
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF231E3D)), modifier = Modifier.fillMaxWidth()) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF231E3D)),
+        border = if (selected) BorderStroke(2.dp, Cyan) else null,
+        modifier = Modifier.fillMaxWidth().clickable { onSelect() }
+    ) {
         Column(Modifier.padding(12.dp)) {
-            Text("كابشن $n", color = Cyan, fontSize = 12.sp)
+            Text(if (selected) "كابشن $n ✓ مختار للنشر" else "كابشن $n", color = Cyan, fontSize = 12.sp)
             Text(text, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp)
             Row {
                 TextButton(onClick = { copy(ctx, text) }) { Text("نسخ") }
