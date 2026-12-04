@@ -144,6 +144,7 @@ fun MainScreen(vm: MainViewModel) {
             ) { Text(if (vm.videoUri == null) "اختيار فيديو" else "تغيير الفيديو") }
             if (vm.videoUri != null) {
                 Text("${vm.videoName} — ${fmt(vm.durationMs)}", color = Color(0xFFCFC9EA), fontSize = 13.sp)
+                TrimPlayer(vm)
                 OutlinedTextField(
                     value = vm.hint, onValueChange = { vm.hint = it },
                     label = { Text("معلومة تساعد Gemini (اختياري): اسم الضيف، المناسبة…") },
@@ -164,7 +165,7 @@ fun MainScreen(vm: MainViewModel) {
             StepRow("الفيديو مع الكادر", vm.videoStep) { vm.startVideo() }
             vm.savedVideo?.let { uri ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { share(ctx, uri, "video/mp4") }) { Text("مشاركة الفيديو") }
+                    Button(onClick = { share(ctx, uri, "video/mp4") }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("نشر / مشاركة") }
                     OutlinedButton(onClick = {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -272,7 +273,7 @@ private fun ThumbnailEditor(vm: MainViewModel) {
             Slider(
                 value = vm.frameMs, onValueChange = { vm.frameMs = it },
                 onValueChangeFinished = { vm.loadFrame() },
-                valueRange = 0f..maxOf(1f, vm.durationMs.toFloat()), modifier = Modifier.weight(1f)
+                valueRange = vm.trimStartMs.toFloat()..maxOf(vm.trimStartMs + 1f, vm.trimEndMs.toFloat()), modifier = Modifier.weight(1f)
             )
             TextButton(onClick = { vm.nudgeFrame(200) }) { Text("›") }
         }
@@ -343,7 +344,8 @@ private fun StepRow(title: String, s: StepUi, onRetry: (() -> Unit)?) {
                 Text(title, color = Color.White, fontSize = 14.sp)
                 if (s.message.isNotBlank()) Text(s.message, color = col, fontSize = 12.sp)
             }
-            if (s.status == StepStatus.ERROR && onRetry != null) TextButton(onClick = onRetry) { Text("إعادة") }
+            if (onRetry != null && s.status == StepStatus.ERROR) TextButton(onClick = onRetry) { Text("إعادة") }
+            if (onRetry != null && s.status == StepStatus.IDLE && s.message.isNotBlank()) TextButton(onClick = onRetry) { Text("تصدير") }
         }
         if (s.status == StepStatus.RUNNING) {
             if (s.progress >= 0f) LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
@@ -362,7 +364,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
     }
 }
 
-private fun fmt(ms: Long): String {
+internal fun fmt(ms: Long): String {
     val s = ms / 1000
     return "%d:%02d.%d".format(s / 60, s % 60, (ms % 1000) / 100)
 }

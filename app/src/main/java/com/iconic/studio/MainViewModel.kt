@@ -51,6 +51,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var durationMs by mutableLongStateOf(0L); private set
     var frameMs by mutableFloatStateOf(0f)
 
+    // trim (the final reel = [trimStartMs, trimEndMs])
+    var trimStartMs by mutableLongStateOf(0L); private set
+    var trimEndMs by mutableLongStateOf(0L); private set
+    val trimmed get() = durationMs > 0 && (trimStartMs > 0 || trimEndMs < durationMs)
+
     // steps
     var audioStep by mutableStateOf(StepUi()); private set
     var aiStep by mutableStateOf(StepUi()); private set
@@ -109,6 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }.isSuccess
             }
             if (!ok) { toast = "تعذر قراءة الفيديو"; return@launch }
+            trimStartMs = 0L; trimEndMs = durationMs
             frameMs = durationMs / 3f
             loadFrame()
         }
@@ -121,8 +127,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }.getOrNull() ?: "video.mp4"
 
     /** Grab the frame at [frameMs] (called when the slider is released). */
+    private var frameJob: Job? = null
+
     fun loadFrame() {
-        viewModelScope.launch(Dispatchers.IO) {
+        frameJob?.cancel()
+        frameJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(120)
             val bmp = retrieverLock.withLock {
                 runCatching {
                     retriever?.getFrameAtTime((frameMs * 1000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
@@ -138,9 +148,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun nudgeFrame(deltaMs: Long) {
-        frameMs = (frameMs + deltaMs).coerceIn(0f, durationMs.toFloat())
+        frameMs = (frameMs + deltaMs).coerceIn(trimStartMs.toFloat(), trimEndMs.toFloat())
         loadFrame()
     }
+
+    // ───────────────────────── trim ─────────────────────────
+
+    /** Sets the part of the video to keep (min 1 s). Invalidates a previously exported video. */
+    fun setTrim(startMs: Long, endMs: Long) {
+        val s = startMs.coerceIn(0L, maxOf(0L, durationMs - 1000))
+        val e = endMs.coerceIn(s + 1000, durationMs)
+        if (s == trimStartMs && e == trimEndMs) return
+        trimStartMs = s; trimEndMs = e
+        if (videoStep.status == StepStatus.DONE || videoStep.status == StepStatus.ERROR) {
+            videoStep = StepUi(StepStatus.IDLE, "تغيّر القص — أعد تصدير الفيديو")
+            savedVideo = null
+        }
+        if (frameMs < s || frameMs > e) { frameMs = (s + e) / 2f; loadFrame() }
+    }
+
+    fun resetTrim() = setTrim(0L, durationMs)
 
     // ───────────────────────── thumbnail ─────────────────────────
 
@@ -193,7 +220,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 1) video → audio
                 audioStep = StepUi(StepStatus.RUNNING, "استخراج الصوت…")
                 val aac = File(ctx.cacheDir, "audio_${System.currentTimeMillis()}.aac")
-                val extracted = AudioExtractor.extractAac(ctx, uri, aac)
+                val extracted = AudioExtractor.extractAac(ctx, uri, aac, trimStartMs, if (trimmed) trimEndMs else -1L)
                 val (mediaFile, mime) = if (extracted != null) {
                     audioStep = StepUi(StepStatus.DONE, "تم استخراج الصوت (${extracted.length() / 1024} KB)")
                     extracted to "audio/aac"
@@ -232,7 +259,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر على الفيديو…", 0f)
                 val out = File(ctx.cacheDir, "framed_${System.currentTimeMillis()}.mp4")
                 val overlay = if (fullBranding) overlayFull else overlayFrameOnly
-                VideoFramer(ctx).export(uri, overlay, out) { p ->
+                VideoFramer(ctx).export(uri, trimStartMs, if (trimmed) trimEndMs else -1L, overlay, out) { p ->
                     videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر… $p%", p / 100f)
                 }
                 videoStep = StepUi(StepStatus.RUNNING, "الحفظ في المعرض…", 1f)

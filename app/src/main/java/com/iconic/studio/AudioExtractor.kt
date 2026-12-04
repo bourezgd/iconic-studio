@@ -19,7 +19,8 @@ object AudioExtractor {
         96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350
     )
 
-    fun extractAac(ctx: Context, uri: Uri, out: File): File? {
+    /** Only the trimmed part [startMs, endMs] is kept (endMs < 0 = until the end). */
+    fun extractAac(ctx: Context, uri: Uri, out: File, startMs: Long = 0L, endMs: Long = -1L): File? {
         val ex = MediaExtractor()
         try {
             ex.setDataSource(ctx, uri, null)
@@ -49,13 +50,15 @@ object AudioExtractor {
             if (profile !in 1..4 || freqIdx !in 0..12 || chan !in 1..7) return null
 
             ex.selectTrack(track)
+            if (startMs > 0) ex.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val endUs = if (endMs > 0) endMs * 1000 else Long.MAX_VALUE
             val buf = ByteBuffer.allocate(1 shl 20)
             val header = ByteArray(7)
             FileOutputStream(out).buffered().use { os ->
                 while (true) {
                     buf.clear()
                     val size = ex.readSampleData(buf, 0)
-                    if (size < 0) break
+                    if (size < 0 || ex.sampleTime > endUs) break
                     val len = size + 7
                     header[0] = 0xFF.toByte()
                     header[1] = 0xF1.toByte()

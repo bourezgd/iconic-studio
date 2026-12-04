@@ -32,7 +32,8 @@ import kotlin.coroutines.resumeWithException
 @OptIn(UnstableApi::class)
 class VideoFramer(private val ctx: Context) {
 
-    suspend fun export(input: Uri, overlay: Bitmap, out: File, onProgress: (Int) -> Unit) =
+    /** [endMs] < 0 = until the end of the video. */
+    suspend fun export(input: Uri, startMs: Long, endMs: Long, overlay: Bitmap, out: File, onProgress: (Int) -> Unit) =
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { cont ->
                 val handler = Handler(Looper.getMainLooper())
@@ -66,7 +67,10 @@ class VideoFramer(private val ctx: Context) {
                         overlayEffect
                     )
                 )
-                val item = EditedMediaItem.Builder(MediaItem.fromUri(input)).setEffects(effects).build()
+                val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs)
+                if (endMs > 0) clip.setEndPositionMs(endMs)
+                val media = MediaItem.Builder().setUri(input).setClippingConfiguration(clip.build()).build()
+                val item = EditedMediaItem.Builder(media).setEffects(effects).build()
                 transformer.start(item, out.absolutePath)
 
                 val holder = ProgressHolder()
