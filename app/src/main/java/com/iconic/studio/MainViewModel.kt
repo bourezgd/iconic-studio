@@ -305,6 +305,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startVideo()
     }
 
+    // ───────────────────────── storage cleanup ─────────────────────────
+
+    var cleanRange by mutableStateOf(Cleanup.Range.OLDER_WEEK)
+    var cleanFound by mutableStateOf<Cleanup.Found?>(null); private set
+
+    fun refreshClean() {
+        viewModelScope.launch(Dispatchers.IO) {
+            cleanFound = runCatching { Cleanup.find(ctx, cleanRange) }.getOrNull()
+        }
+    }
+
+    /** Deletes the selected files; [needSystem] gets the URIs Android wants the user to confirm. */
+    fun runClean(needSystem: (List<Uri>) -> Unit) {
+        val found = cleanFound ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rest = Cleanup.delete(ctx, found.uris)
+            val deleted = found.uris.size - rest.size
+            if (savedVideo in found.uris) savedVideo = null
+            if (savedThumb in found.uris) savedThumb = null
+            if (deleted > 0) toast = "تم حذف $deleted ملف"
+            if (rest.isNotEmpty()) withContext(Dispatchers.Main) { needSystem(rest) } else refreshClean()
+        }
+    }
+
     // ───────────────────────── background notification ─────────────────────────
 
     private var monitorJob: Job? = null

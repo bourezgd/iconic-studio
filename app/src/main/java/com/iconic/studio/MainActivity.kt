@@ -326,6 +326,60 @@ private fun SettingsCard(vm: MainViewModel) {
             }
             Switch(checked = vm.fullBranding, onCheckedChange = { vm.fullBranding = it; vm.saveSettings() })
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A3360)))
+        CleanupCard(vm)
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun CleanupCard(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    val systemDelete = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        vm.refreshClean()
+    }
+    LaunchedEffect(vm.cleanRange) { vm.refreshClean() }
+
+    Text("تنظيف ذاكرة الهاتف", color = Color.White, fontWeight = FontWeight.Bold)
+    Text("حذف الفيديوهات والصور المصغرة التي أنجزها التطبيق (Movies/iconic و Pictures/iconic)", color = Color(0xFF8F88B5), fontSize = 12.sp)
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Cleanup.Range.entries.forEach { r ->
+            FilterChip(selected = vm.cleanRange == r, onClick = { vm.cleanRange = r }, label = { Text(r.label, fontSize = 12.sp) })
+        }
+    }
+    val f = vm.cleanFound
+    Text(
+        when {
+            f == null -> "جارٍ الحساب…"
+            f.uris.isEmpty() -> "لا توجد ملفات في هذه الفترة"
+            else -> "${f.videos} فيديو و ${f.images} صورة — ${Cleanup.sizeText(f.bytes)}"
+        },
+        color = Cyan, fontSize = 13.sp
+    )
+    Button(
+        onClick = { confirm = true }, enabled = (f?.uris?.size ?: 0) > 0, modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3263A))
+    ) { Text("حذف") }
+
+    if (confirm && f != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("تأكيد الحذف") },
+            text = { Text("سيتم حذف ${f.videos} فيديو و ${f.images} صورة (${vm.cleanRange.label}) نهائياً من الهاتف. هل تريد المتابعة؟") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    vm.runClean { rest ->
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            val pi = android.provider.MediaStore.createDeleteRequest(ctx.contentResolver, rest)
+                            systemDelete.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                        }
+                    }
+                }) { Text("حذف", color = Color(0xFFFF6B7A)) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("إلغاء") } }
+        )
     }
 }
 
