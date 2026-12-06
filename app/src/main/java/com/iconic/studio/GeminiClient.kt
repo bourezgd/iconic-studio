@@ -84,19 +84,35 @@ class GeminiClient(private val apiKey: String) {
     /** Tries the chosen model first, then fallbacks if the model name is unknown. */
     fun analyze(media: JSONObject, prompt: String, models: List<String>, status: (String) -> Unit): Analysis {
         var last: Exception? = null
-        for (m in models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
-            try {
-                status("التحليل بواسطة $m…")
-                return parse(generate(m, media, prompt, withSchema = true))
-            } catch (e: GeminiException) {
-                if (isKeyError(e)) throw e
-                last = e
-                when (e.code) {
-                    400 -> try { // some models reject responseSchema → retry with plain JSON mode
-                        return parse(generate(m, media, prompt, withSchema = false))
-                    } catch (e2: Exception) { last = e2 }
-                    404 -> continue
-                    else -> throw e
+        val list = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        for ((idx, m) in list.withIndex()) {
+            // overloaded / server errors (500-504): retry the same model once, then move to the next one
+            for (attempt in 0..1) {
+                try {
+                    status(if (attempt == 0) "التحليل بواسطة $m…" else "إعادة المحاولة مع $m…")
+                    return parse(generate(m, media, prompt, withSchema = true))
+                } catch (e: GeminiException) {
+                    if (isKeyError(e)) throw e
+                    last = e
+                    if (e.code == 400) {
+                        try { // some models reject responseSchema → retry with plain JSON mode
+                            return parse(generate(m, media, prompt, withSchema = false))
+                        } catch (e2: Exception) { last = e2 }
+                        break
+                    }
+                    if (e.code == 404) break
+                    if (e.code in 500..504) {
+                        if (attempt == 0) { status("$m مضغوط حالياً — إعادة المحاولة…"); Thread.sleep(3000); continue }
+                        list.getOrNull(idx + 1)?.let { status("$m مضغوط — الانتقال إلى $it…") }
+                        break
+                    }
+                    throw e
+                } catch (e: IOException) { // timeout / network drop → next model
+                    last = e
+                    break
+                } catch (e: org.json.JSONException) { // malformed answer → next model
+                    last = e
+                    break
                 }
             }
         }
