@@ -34,6 +34,18 @@ enum class StepStatus { IDLE, RUNNING, DONE, ERROR }
 
 enum class ThumbSource { FRAME, IMAGE }
 
+enum class FrameMode(val title: String, val sub: String) {
+    FULL("إطار iconic الكامل", "الكادر + الشعار + ICONICTV.TV"),
+    FRAME_ONLY("الكادر فقط", "الحواف دون الشعار"),
+    NONE("بدون كادر", "يُصدَّر مقصوصاً فقط")
+}
+
+enum class RunMode(val title: String, val sub: String) {
+    BOTH("القص + التحليل", "الفيديو والتحليل معاً"),
+    ANALYSIS_ONLY("التحليل فقط", "دون تصدير الفيديو"),
+    VIDEO_ONLY("القص بدون تحليل", "تصدير الفيديو فقط")
+}
+
 data class StepUi(val status: StepStatus = StepStatus.IDLE, val message: String = "", val progress: Float = -1f)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -44,21 +56,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // settings
     val apiKeys = mutableStateListOf<String>().apply { addAll(prefs.apiKeys) }
     var model by mutableStateOf(prefs.model)
-    var fullBranding by mutableStateOf(prefs.fullBranding)
     var thumbLang by mutableIntStateOf(prefs.thumbLang)
     var captionLang by mutableIntStateOf(prefs.captionLang)
     var hint by mutableStateOf("")
-    /** "بدون كادر": export the (trimmed) video without the frame. */
-    var noFrame by mutableStateOf(false); private set
+    /** What goes on the exported video: full branding, frame edges only, or nothing (trim only). */
+    var frameMode by mutableStateOf(FrameMode.entries.getOrElse(prefs.frameMode) { FrameMode.FULL }); private set
+    val noFrame get() = frameMode == FrameMode.NONE
+    /** Which jobs the start button runs. */
+    var runMode by mutableStateOf(RunMode.entries.getOrElse(prefs.runMode) { RunMode.BOTH }); private set
 
-    fun toggleNoFrame(v: Boolean) {
-        if (v == noFrame) return
-        noFrame = v
+    fun chooseFrameMode(m: FrameMode) {
+        if (m == frameMode) return
+        frameMode = m
+        prefs.frameMode = m.ordinal
         autosave()
         if (videoStep.status == StepStatus.DONE || videoStep.status == StepStatus.ERROR) {
-            videoStep = StepUi(StepStatus.IDLE, if (v) "اخترت بدون كادر — أعد التصدير" else "اخترت الكادر — أعد التصدير")
+            videoStep = StepUi(StepStatus.IDLE, "تغيّر الإطار (${m.title}) — أعد التصدير")
             savedVideo = null
         }
+    }
+
+    fun chooseRunMode(m: RunMode) {
+        runMode = m
+        prefs.runMode = m.ordinal
     }
 
     // video
@@ -114,7 +134,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             updated = System.currentTimeMillis(),
             videoUri = (savedVideo ?: lastVideo)?.toString(), thumbUri = (savedThumb ?: lastThumb)?.toString(),
             line1 = line1, line2 = line2, captions = a?.captions.orEmpty(), selectedCaption = selectedCaption,
-            speaker = a?.speaker.orEmpty(), transcript = a?.transcript.orEmpty(), noFrame = noFrame,
+            speaker = a?.speaker.orEmpty(), transcript = a?.transcript.orEmpty(), noFrame = noFrame, frameMode = frameMode.name,
             trimStartMs = trimStartMs, trimEndMs = trimEndMs,
             sourcePath = sourcePath, summary = a?.summary.orEmpty(), thumbnails = a?.thumbnails.orEmpty(),
             selectedThumb = selectedThumb, hint = hint, thumbSource = thumbSource.name,
@@ -171,7 +191,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         videoUri = src
         videoName = p.name
         hint = p.hint
-        noFrame = p.noFrame
+        frameMode = FrameMode.entries.firstOrNull { it.name == p.frameMode } ?: if (p.noFrame) FrameMode.NONE else FrameMode.FULL
         analysis = if (p.captions.isNotEmpty() || p.thumbnails.isNotEmpty())
             Analysis(p.speaker, p.summary, p.transcript, p.thumbnails, p.captions) else null
         selectedThumb = p.selectedThumb
@@ -246,7 +266,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .copy(Bitmap.Config.ARGB_8888, false)
 
     fun saveSettings() {
-        prefs.apiKeys = apiKeys.toList(); prefs.model = model; prefs.fullBranding = fullBranding
+        prefs.apiKeys = apiKeys.toList(); prefs.model = model
         prefs.thumbLang = thumbLang; prefs.captionLang = captionLang
     }
 
@@ -453,8 +473,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (videoUri == null) { toast = "اختر فيديو أولاً"; return }
         saveSettings()
         persistProject()
-        startAnalysis()
-        startVideo()
+        if (runMode != RunMode.VIDEO_ONLY) startAnalysis()
+        if (runMode != RunMode.ANALYSIS_ONLY) startVideo()
     }
 
     // ───────────────────────── storage cleanup ─────────────────────────
@@ -584,8 +604,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 videoStep = StepUi(StepStatus.RUNNING, "تركيب الكادر على الفيديو…", 0f)
                 val out = File(ctx.cacheDir, "framed_${System.currentTimeMillis()}.mp4")
                 val overlay = when {
-                    noFrame -> null
-                    fullBranding -> overlayFull
+                    frameMode == FrameMode.NONE -> null
+                    frameMode == FrameMode.FULL -> overlayFull
                     else -> overlayFrameOnly
                 }
                 VideoFramer(ctx).export(uri, trimStartMs, if (trimmed) trimEndMs else -1L, overlay, out) { p ->

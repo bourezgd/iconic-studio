@@ -162,7 +162,7 @@ fun ProjectDetail(vm: MainViewModel, p0: Project, onBack: () -> Unit) {
                         when {
                             p.videoUri == null -> "✕ لم يُصدَّر فيديو"
                             !videoOk -> "✕ الفيديو محذوف من الهاتف"
-                            p.noFrame -> "✓ الفيديو (بدون كادر)"
+                            p.noFrame || p.frameMode == "NONE" -> "✓ الفيديو (بدون كادر)"
                             else -> "✓ الفيديو بالكادر"
                         }, color = if (videoOk && p.videoUri != null) PCyan else Color(0xFFFF6B7A), fontSize = 13.sp
                     )

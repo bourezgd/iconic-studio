@@ -19,6 +19,14 @@ class Prefs(ctx: Context) {
     var fullBranding: Boolean
         get() = sp.getBoolean("fullBranding", true)
         set(v) = sp.edit().putBoolean("fullBranding", v).apply()
+    /** 0 = full frame + logo + site, 1 = frame edges only, 2 = no frame */
+    var frameMode: Int
+        get() = sp.getInt("frameMode", if (fullBranding) 0 else 1)
+        set(v) = sp.edit().putInt("frameMode", v).apply()
+    /** 0 = trim + analysis, 1 = analysis only, 2 = video only */
+    var runMode: Int
+        get() = sp.getInt("runMode", 0)
+        set(v) = sp.edit().putInt("runMode", v).apply()
     var thumbLang: Int
         get() = sp.getInt("thumbLang", 0)
         set(v) = sp.edit().putInt("thumbLang", v).apply()

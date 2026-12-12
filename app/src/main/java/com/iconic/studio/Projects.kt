@@ -24,6 +24,7 @@ data class Project(
     val speaker: String,
     val transcript: String,
     val noFrame: Boolean,
+    val frameMode: String = "",
     val trimStartMs: Long,
     val trimEndMs: Long,
     val sourcePath: String? = null,     // private copy of the uploaded video → full re-editing
@@ -48,7 +49,7 @@ data class Project(
         .put("videoUri", videoUri ?: "").put("thumbUri", thumbUri ?: "")
         .put("line1", line1).put("line2", line2)
         .put("captions", JSONArray(captions)).put("selectedCaption", selectedCaption)
-        .put("speaker", speaker).put("transcript", transcript).put("noFrame", noFrame)
+        .put("speaker", speaker).put("transcript", transcript).put("noFrame", noFrame).put("frameMode", frameMode)
         .put("trimStartMs", trimStartMs).put("trimEndMs", trimEndMs)
         .put("sourcePath", sourcePath ?: "").put("summary", summary)
         .put("thumbnails", JSONArray(thumbnails.map { JSONObject().put("line1", it.line1).put("line2", it.line2) }))
@@ -66,7 +67,7 @@ data class Project(
                 videoUri = o.optString("videoUri").ifBlank { null }, thumbUri = o.optString("thumbUri").ifBlank { null },
                 line1 = o.optString("line1"), line2 = o.optString("line2"),
                 captions = (0 until c.length()).map { c.getString(it) }, selectedCaption = o.optInt("selectedCaption"),
-                speaker = o.optString("speaker"), transcript = o.optString("transcript"), noFrame = o.optBoolean("noFrame"),
+                speaker = o.optString("speaker"), transcript = o.optString("transcript"), noFrame = o.optBoolean("noFrame"), frameMode = o.optString("frameMode"),
                 trimStartMs = o.optLong("trimStartMs"), trimEndMs = o.optLong("trimEndMs"),
                 sourcePath = o.optString("sourcePath").ifBlank { null }, summary = o.optString("summary"),
                 thumbnails = (0 until t.length()).map {

@@ -176,22 +176,24 @@ fun EditorScreen(vm: MainViewModel, onProjects: () -> Unit) {
                     label = { Text("معلومة تساعد Gemini (اختياري): اسم الضيف، المناسبة…") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF231E3D))
-                        .clickable { vm.toggleNoFrame(!vm.noFrame) }.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    androidx.compose.material3.Checkbox(checked = vm.noFrame, onCheckedChange = { vm.toggleNoFrame(it) })
-                    Column {
-                        Text("بدون كادر", color = Color.White, fontSize = 14.sp)
-                        Text("يُصدَّر الفيديو مقصوصاً فقط دون الكادر والشعار", color = Color(0xFF8F88B5), fontSize = 11.sp)
+                // frame on the video
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FrameMode.entries.forEach { m ->
+                        OptionCard(m.title, m.sub, vm.frameMode == m, Modifier.weight(1f)) { vm.chooseFrameMode(m) }
+                    }
+                }
+                // what to run
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RunMode.entries.forEach { m ->
+                        OptionCard(m.title, m.sub, vm.runMode == m, Modifier.weight(1f)) { vm.chooseRunMode(m) }
                     }
                 }
                 val running = vm.aiStep.status == StepStatus.RUNNING || vm.videoStep.status == StepStatus.RUNNING
                 Button(
-                    onClick = { vm.startAll() }, enabled = !running, modifier = Modifier.fillMaxWidth().height(52.dp),
+                    onClick = { vm.startAll() }, enabled = !running, modifier = Modifier.fillMaxWidth().height(60.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Purple)
-                ) { Text(if (vm.noFrame) "ابدأ: القص + التحليل" else "ابدأ: الكادر + التحليل", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                ) { Text("ابدأ: ${vm.runMode.title}", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
             }
         }
 
@@ -345,16 +347,6 @@ private fun SettingsCard(vm: MainViewModel) {
         LangChips(vm.thumbLang) { vm.thumbLang = it; vm.saveSettings() }
         Text("لغة الكابشن", color = Color.White)
         LangChips(vm.captionLang) { vm.captionLang = it; vm.saveSettings() }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("الشعار والموقع على الفيديو", color = Color.White)
-                Text(
-                    if (vm.fullBranding) "الكادر + شعار iconic + ICONICTV.TV" else "الكادر فقط (ملف PNG)",
-                    color = Color(0xFF8F88B5), fontSize = 12.sp
-                )
-            }
-            Switch(checked = vm.fullBranding, onCheckedChange = { vm.fullBranding = it; vm.saveSettings() })
-        }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3A3360)))
         CleanupCard(vm)
     }
@@ -412,6 +404,24 @@ private fun CleanupCard(vm: MainViewModel) {
     }
 }
 
+/** Selectable tile (frame mode / run mode). */
+@Composable
+private fun OptionCard(title: String, sub: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.height(64.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Color(0xFF9B4DFF) else Color(0xFF15122A))
+            .border(1.dp, if (selected) Color(0xFF9B4DFF) else Color(0xFF3A3360), RoundedCornerShape(12.dp))
+            .clickable { onClick() }.padding(horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(sub, color = if (selected) Color(0xFFEDE3FF) else Color(0xFF9C95C2), fontSize = 10.sp, maxLines = 1,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
 @Composable
 private fun LangChips(selected: Int, onSelect: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -427,30 +437,24 @@ private fun ThumbnailEditor(vm: MainViewModel) {
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.onImagePicked(it) }
 
     // background source: video frame or custom image
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-            selected = vm.thumbSource == ThumbSource.FRAME, onClick = { vm.setSource(ThumbSource.FRAME) },
-            label = { Text("لقطة من الفيديو") }
-        )
-        FilterChip(
-            selected = vm.thumbSource == ThumbSource.IMAGE,
-            onClick = {
-                if (vm.hasCustomImage) vm.setSource(ThumbSource.IMAGE)
-                else imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            },
-            label = { Text("صورة مخصصة") }
-        )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        SourceButton("لقطة من الفيديو", R.drawable.ic_film, vm.thumbSource == ThumbSource.FRAME) { vm.setSource(ThumbSource.FRAME) }
+        SourceButton("صورة مخصصة", R.drawable.ic_image, vm.thumbSource == ThumbSource.IMAGE) {
+            if (vm.hasCustomImage) vm.setSource(ThumbSource.IMAGE)
+            else imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
         if (vm.thumbSource == ThumbSource.IMAGE) TextButton(onClick = {
             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }) { Text("تغيير الصورة") }
+        }) { Text("تغيير الصورة", fontSize = 13.sp) }
     }
 
     // live preview: pinch to zoom, drag to move the background (frame, logo, footer and text stay fixed)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         var boxW by remember { mutableStateOf(1) }
         Box(
-            Modifier.height(440.dp).aspectRatio(9f / 16f).clip(RoundedCornerShape(10.dp))
-                .border(1.dp, Color(0xFF3A3360), RoundedCornerShape(10.dp)).background(Color.Black)
+            Modifier.height(480.dp).aspectRatio(9f / 16f).clip(RoundedCornerShape(14.dp))
+                .border(BorderStroke(3.dp, Brush.horizontalGradient(listOf(Cyan, Purple))), RoundedCornerShape(14.dp))
+                .background(Color.Black)
                 .onSizeChanged { boxW = maxOf(1, it.width) }
                 .pointerInput(Unit) {
                     detectTransformGestures { centroid, pan, zoom, _ ->
@@ -466,10 +470,27 @@ private fun ThumbnailEditor(vm: MainViewModel) {
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("بإصبعين: تكبير وتصغير • بإصبع: تحريك الصورة", color = Color(0xFF8F88B5), fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text("اسحب لتحريك الصورة • إصبعان للتكبير والتصغير", color = Color(0xFF8F88B5), fontSize = 12.sp, modifier = Modifier.weight(1f))
         if (vm.transformed) TextButton(onClick = { vm.resetTransform() }) { Text("إعادة الضبط") }
     }
 
+    // frame picker (only for the video-frame source)
+    if (vm.thumbSource == ThumbSource.FRAME) {
+        Text("اختيار اللقطة: ${fmt(vm.frameMs.toLong())}", color = Color.White, fontSize = 14.sp)
+        // slider is LTR so dragging right = later in the video
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { vm.nudgeFrame(-200) }) { Text("‹") }
+                Slider(
+                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple),
+                    value = vm.frameMs, onValueChange = { vm.frameMs = it },
+                    onValueChangeFinished = { vm.loadFrame() },
+                    valueRange = vm.trimStartMs.toFloat()..maxOf(vm.trimStartMs + 1f, vm.trimEndMs.toFloat()), modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { vm.nudgeFrame(200) }) { Text("›") }
+            }
+        }
+    }
     OutlinedTextField(
         value = vm.line1, onValueChange = { vm.setLines(it, vm.line2) },
         label = { Text("السطر 1 (المربع البنفسجي)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
@@ -485,22 +506,6 @@ private fun ThumbnailEditor(vm: MainViewModel) {
         vm.savedThumb?.let { u -> OutlinedButton(onClick = { share(ctx, u, "image/jpeg") }, Modifier.weight(1f)) { Text("مشاركة") } }
     }
 
-    // frame picker (only for the video-frame source)
-    if (vm.thumbSource == ThumbSource.FRAME) {
-        Text("اختيار اللقطة: ${fmt(vm.frameMs.toLong())}", color = Color(0xFFCFC9EA), fontSize = 13.sp)
-        // slider is LTR so dragging right = later in the video
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { vm.nudgeFrame(-200) }) { Text("‹") }
-                Slider(
-                    value = vm.frameMs, onValueChange = { vm.frameMs = it },
-                    onValueChangeFinished = { vm.loadFrame() },
-                    valueRange = vm.trimStartMs.toFloat()..maxOf(vm.trimStartMs + 1f, vm.trimEndMs.toFloat()), modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { vm.nudgeFrame(200) }) { Text("›") }
-            }
-        }
-    }
     // Gemini suggestions
     val thumbs = vm.analysis?.thumbnails.orEmpty()
     if (thumbs.isEmpty()) {
@@ -589,6 +594,25 @@ private fun Section(title: String, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+@Composable
+private fun SourceButton(label: String, icon: Int, selected: Boolean, onClick: () -> Unit) {
+    val content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        androidx.compose.material3.Icon(
+            androidx.compose.ui.res.painterResource(icon), null,
+            tint = Color.White, modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(label, fontSize = 14.sp, color = Color.White)
+    }
+    if (selected) Button(
+        onClick = onClick, shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9B4DFF)), content = content
+    ) else OutlinedButton(
+        onClick = onClick, shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Color(0xFF3A3360)), content = content
+    )
 }
 
 private fun maskKey(k: String): String =
