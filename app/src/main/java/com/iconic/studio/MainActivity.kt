@@ -174,6 +174,9 @@ fun EditorScreen(vm: MainViewModel, onProjects: () -> Unit) {
                 OutlinedTextField(
                     value = vm.hint, onValueChange = { vm.hint = it },
                     label = { Text("معلومة تساعد Gemini (اختياري): اسم الضيف، المناسبة…") },
+                    trailingIcon = if (vm.hint.isNotEmpty()) {
+                        { TextButton(onClick = { vm.hint = "" }) { Text("✕ مسح", color = Color(0xFFFF6B7A)) } }
+                    } else null,
                     modifier = Modifier.fillMaxWidth()
                 )
                 // frame on the video
